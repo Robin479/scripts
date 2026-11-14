@@ -317,12 +317,12 @@ goodreads_blogs_fetch_usage() {
     # :command.usage_flags
     # :flag.usage
     printf "  %s\n" "--all, -A"
-    printf "    Discover new blog posts, and check every already-cached one too (its\n    infinite cache TTL means this only ever reports it as fresh, unless --update\n    is also given)\n"
+    printf "    Discover new blog posts with a full listing scan, and check every\n    already-cached one too: one missing from the listing although dated within\n    its range is refetched to detect remote removal; any other only ever reports\n    as fresh (infinite cache TTL), unless --update is also given\n"
     echo
 
     # :flag.usage
     printf "  %s\n" "--update, -U"
-    printf "    Force-refresh explicitly given ids that are already cached, or, combined\n    with --all, every already-cached post -- the only way to detect one's since\n    been removed remotely\n"
+    printf "    Force-refresh explicitly given ids that are already cached, or, combined\n    with --all, every already-cached post -- the only way to detect removal of a\n    post older than the listing reaches\n"
     echo
 
     # :flag.usage
@@ -2030,7 +2030,9 @@ gr::news_card_date() {
 # (slack for relative "7h" timestamps being converted in local time), and
 # only returns ids dated on or after that cutoff (or undatable). With $1 ==
 # "--full", or without a valid marker, it stops only when a page adds no new
-# cards. Updates the marker only on success.
+# cards. Updates the marker only on success. Also sets the global
+# GR_DISCOVER_OLDEST_DATE to the oldest card date scanned (empty if none), so
+# call it without a $(...) subshell when that's needed.
 gr::discover_blog_ids() {
   local full="${1:-}"
   local marker="" cutoff=""
@@ -2044,6 +2046,7 @@ gr::discover_blog_ids() {
   local page=1
   local all_ids="" all_hrefs=""
   local newest_date=""
+  GR_DISCOVER_OLDEST_DATE=""
   # Per-page temp file, removed directly (a RETURN trap would only catch the last).
   local html
 
@@ -2073,6 +2076,9 @@ gr::discover_blog_ids() {
       last_date="$card_date"
       if [[ -n "$card_date" && "$card_date" > "$newest_date" ]]; then
         newest_date="$card_date"
+      fi
+      if [[ -n "$card_date" && ( -z "$GR_DISCOVER_OLDEST_DATE" || "$card_date" < "$GR_DISCOVER_OLDEST_DATE" ) ]]; then
+        GR_DISCOVER_OLDEST_DATE="$card_date"
       fi
       if [[ -n "$cutoff" && -n "$card_date" && "$card_date" < "$cutoff" ]]; then
         continue
@@ -5898,15 +5904,39 @@ goodreads_blogs_fetch_command() {
   echo "Scanning the goodreads.com blog listing..."
 
   if [[ -n "$all" ]]; then
-    # --full: complete scan, needed for the "missing" report below.
-    catalog_ids="$(gr::discover_blog_ids --full)" || exit 1
+    # --full: complete scan. Not $(...): gr::discover_blog_ids also sets
+    # GR_DISCOVER_OLDEST_DATE, which a subshell would lose.
+    catalog_file="$(mktemp)"
+    if ! gr::discover_blog_ids --full > "$catalog_file"; then
+      rm -f "$catalog_file"
+      exit 1
+    fi
+    catalog_ids="$(cat "$catalog_file")"
+    rm -f "$catalog_file"
     new_ids="$(comm -23 <(echo "$catalog_ids") <(echo "$cached_ids"))"
     missing_ids="$(comm -23 <(echo "$cached_ids") <(echo "$catalog_ids"))"
   else
-    # Stops at the discovery marker, so incomplete: no missing report.
+    # Stops at the discovery marker, so incomplete: no unlisted check.
     scanned_ids="$(gr::discover_blog_ids)" || exit 1
     new_ids="$(comm -23 <(sort -n -u <<< "$scanned_ids") <(echo "$cached_ids"))"
     missing_ids=""
+  fi
+
+  # Unlisted cached posts dated within the listing's range should still be
+  # listed, so they get a forced refetch (a 404 marks them removed_remotely).
+  # Older ones simply aged off the listing's end; already-removed ones are
+  # settled. Without a parsed oldest date, every unlisted post is checked.
+  unlisted_ids=""
+  if [[ -n "$missing_ids" ]]; then
+    missing_files=()
+    for id in $missing_ids; do
+      missing_files+=("$(gr::blog_file "$id")")
+    done
+    unlisted_ids="$(jq -r --arg oldest "${GR_DISCOVER_OLDEST_DATE:-}" '
+      select(.removed_remotely != true)
+      | select($oldest == "" or .published == null or .published >= $oldest)
+      | .blog_id
+    ' "${missing_files[@]}" | sort -n -u)"
   fi
 
   if [[ -z "$new_ids" ]]; then
@@ -5923,28 +5953,30 @@ goodreads_blogs_fetch_command() {
     echo
     if [[ -z "$cached_ids" ]]; then
       echo "No cached blog posts yet."
-    else
+    elif [[ -n "$update_flag" ]]; then
+      # Forces every cached post anyway, the unlisted ones included.
       echo "Checking already-cached posts..."
-      refresh_force="ttl"
-      [[ -n "$update_flag" ]] && refresh_force="force"
       # shellcheck disable=SC2086 # intentional word-splitting of the id list
-      gr::run_fetch "$quiet" fetch_one "$refresh_force" $cached_ids
+      gr::run_fetch "$quiet" fetch_one "force" $cached_ids
       echo "Fetched/refreshed $GR_FETCH_OK blog post(s), $GR_FETCH_SKIPPED already cached, $GR_FETCH_FAIL failed${GR_FETCH_ABORTED:+, $GR_FETCH_ABORTED not attempted}."
       [[ -z "$GR_FETCH_ABORTED" ]] || exit 1
-    fi
-  fi
+    else
+      echo "Checking already-cached posts..."
+      listed_ids="$(comm -23 <(echo "$cached_ids") <(echo "$unlisted_ids"))"
+      # shellcheck disable=SC2086 # intentional word-splitting of the id list
+      gr::run_fetch "$quiet" fetch_one "ttl" $listed_ids
+      echo "Fetched/refreshed $GR_FETCH_OK blog post(s), $GR_FETCH_SKIPPED already cached, $GR_FETCH_FAIL failed${GR_FETCH_ABORTED:+, $GR_FETCH_ABORTED not attempted}."
+      [[ -z "$GR_FETCH_ABORTED" ]] || exit 1
 
-  if [[ -n "$missing_ids" ]]; then
-    count="$(wc -l <<< "$missing_ids")"
-    echo
-    echo "$count cached post(s) no longer appear in the current listing."
-    echo "That doesn't necessarily mean they were deleted — the listing is"
-    echo "recency-ordered, so a post can simply age off the visible page range"
-    echo "without being gone. Run 'goodreads blogs fetch <blog_id> --update' on"
-    echo "one to actually confirm (a real 404 gets recorded as removed_remotely;"
-    echo "still being there just refreshes it normally):"
-    # shellcheck disable=SC2086 # intentional word-splitting, one id per line
-    printf '  %s\n' $missing_ids
+      if [[ -n "$unlisted_ids" ]]; then
+        echo
+        echo "Checking $(wc -l <<< "$unlisted_ids") cached post(s) missing from the listing for remote removal..."
+        # shellcheck disable=SC2086 # intentional word-splitting of the id list
+        gr::run_fetch "$quiet" fetch_one "force" $unlisted_ids
+        echo "Refreshed $GR_FETCH_OK blog post(s), $GR_FETCH_FAIL failed${GR_FETCH_ABORTED:+, $GR_FETCH_ABORTED not attempted}."
+        [[ -z "$GR_FETCH_ABORTED" ]] || exit 1
+      fi
+    fi
   fi
 
 }

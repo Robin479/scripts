@@ -98,7 +98,9 @@ gr::news_card_date() {
 # (slack for relative "7h" timestamps being converted in local time), and
 # only returns ids dated on or after that cutoff (or undatable). With $1 ==
 # "--full", or without a valid marker, it stops only when a page adds no new
-# cards. Updates the marker only on success.
+# cards. Updates the marker only on success. Also sets the global
+# GR_DISCOVER_OLDEST_DATE to the oldest card date scanned (empty if none), so
+# call it without a $(...) subshell when that's needed.
 gr::discover_blog_ids() {
   local full="${1:-}"
   local marker="" cutoff=""
@@ -112,6 +114,7 @@ gr::discover_blog_ids() {
   local page=1
   local all_ids="" all_hrefs=""
   local newest_date=""
+  GR_DISCOVER_OLDEST_DATE=""
   # Per-page temp file, removed directly (a RETURN trap would only catch the last).
   local html
 
@@ -141,6 +144,9 @@ gr::discover_blog_ids() {
       last_date="$card_date"
       if [[ -n "$card_date" && "$card_date" > "$newest_date" ]]; then
         newest_date="$card_date"
+      fi
+      if [[ -n "$card_date" && ( -z "$GR_DISCOVER_OLDEST_DATE" || "$card_date" < "$GR_DISCOVER_OLDEST_DATE" ) ]]; then
+        GR_DISCOVER_OLDEST_DATE="$card_date"
       fi
       if [[ -n "$cutoff" && -n "$card_date" && "$card_date" < "$cutoff" ]]; then
         continue

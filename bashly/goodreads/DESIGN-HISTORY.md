@@ -761,6 +761,19 @@ Two bugs found by testing against the live listing:
 - `--full`'s "page adds nothing new" termination now compares all card
   hrefs, not just blog ids, since `all` mixes in interview cards.
 
+## Unlisted cached posts
+
+- `blogs fetch --all` used to print the cached ids missing from its full
+  scan, with a note that they may just have aged off the listing, and
+  suggest `fetch <id> --update`. Replaced (user decision) by an automatic
+  forced refetch of the unlisted posts dated within the listing's range,
+  with no report. Checking every unlisted post was rejected: the listing
+  only covers ~1 year, 38 of 199 cached posts (2026-11-01) were already
+  older than its oldest card, still online, and would have been
+  re-downloaded on every run, a number that only grows.
+- Verified live: an `--all` run with those 38 aged-off posts force-checked
+  none of them (an unset oldest date would have checked all 38).
+
 ## bashly re-indent bug
 
 Found while building `discover`'s already-cached/catalog set difference.

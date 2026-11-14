@@ -1320,21 +1320,33 @@ command — History: see DESIGN-HISTORY.md › blogs fetch). In priority order:
    `gr::blog_fresh` is just the cache file's existence check, so under
    `"ttl"` every cached post reports `-> already cached (fresh)` without
    touching the network (the `"ttl"` refetch branch in `fetch_one` is
-   currently unreachable). So plain `--all` can't re-verify that existing
+   currently unreachable). So plain `--all` can't re-verify that listed
    posts still exist — accepted for consistency with `books fetch --all`
    honoring its TTL (user decision: "may make the flag absurd, but
    consistent"). `--all --update` is the "sync everything, confirm
    nothing's gone" mode. Ids discovered in this same run are not
-   re-checked (they're fresh from moments earlier). `--all` is also the
-   only mode that reports cached ids **missing from the current listing**,
-   because only a `--full` scan is guaranteed complete. That report says a
-   missing post isn't necessarily deleted (it may just have aged off the
-   listing's page range) and suggests `fetch <id> --update` — plain
-   `fetch <id>` would just skip an already-cached id.
+   re-checked (they're fresh from moments earlier).
+
+   **Unlisted cached posts** (cached, not removed_remotely, but missing
+   from the `--full` scan — only a full scan is guaranteed complete) are
+   checked automatically, with no report (user decision): the listing only
+   reaches back ~1 year (19 pages; older posts age off its end but stay
+   online — verified: a 2025-09-01 post still answers 200), so absence
+   alone means nothing. A missing post dated on/after
+   `GR_DISCOVER_OLDEST_DATE` (the oldest card date the scan reached, set
+   by `gr::discover_blog_ids` — hence called without a `$(...)` subshell)
+   should still be listed, so it is excluded from the `"ttl"` sweep and
+   refetched with `"force"` in a separate pass (a 404 marks it
+   `removed_remotely`, otherwise a normal refresh). Older ones aged off and
+   are only swept with `"ttl"`; posts without a `published` date, or every
+   missing post if no card date parsed, are checked too. With `--update`
+   every cached post is forced anyway, so there is no separate pass.
+   Removal of a post older than the listing's range is only detected via
+   `--all --update` or `fetch <id> --update`.
 3. **Neither** (plain `blogs fetch`): discovery only — scans `/news`
    (`gr::discover_blog_ids`, short-circuiting at the discovery marker,
    below) and fetches whatever is new with the `""` policy. No
-   missing-posts report: a short-circuited scan can't tell an older,
+   unlisted-post check: a short-circuited scan can't tell an older,
    unscanned id from one that disappeared. Use `--all` for that.
 
 Both discovery branches diff the scan against the on-disk cache

@@ -61,10 +61,10 @@ commands:
     flags:
     - long: --all
       short: -A
-      help: "Discover new blog posts, and check every already-cached one too (its infinite cache TTL means this only ever reports it as fresh, unless --update is also given)"
+      help: "Discover new blog posts with a full listing scan, and check every already-cached one too: one missing from the listing although dated within its range is refetched to detect remote removal; any other only ever reports as fresh (infinite cache TTL), unless --update is also given"
     - long: --update
       short: -U
-      help: "Force-refresh explicitly given ids that are already cached, or, combined with --all, every already-cached post -- the only way to detect one's since been removed remotely"
+      help: "Force-refresh explicitly given ids that are already cached, or, combined with --all, every already-cached post -- the only way to detect removal of a post older than the listing reaches"
     - long: --batch
       short: -B
       help: Suppress the self-updating status line (plain output, suitable for logs/pipes)
