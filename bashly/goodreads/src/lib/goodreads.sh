@@ -8,6 +8,25 @@ gr::offline() {
   [[ -n "${args[--offline]:-}" ]]
 }
 
+# Tools nearly every command needs (curl is resolved separately, see
+# gr::init_curl_cmd). Their errors are often silenced (`2>/dev/null ||
+# true`), so a missing one would otherwise look like "nothing found".
+readonly GR_REQUIRED_TOOLS=(jq xidel)
+
+# Fails with a message naming every missing tool; `completions` is exempt.
+gr::require_tools() {
+  # shellcheck disable=SC2154 # action is set by bashly's parse_requirements
+  [[ "${action:-}" == "completions" ]] && return 0
+  local tool missing=()
+  for tool in "${GR_REQUIRED_TOOLS[@]}"; do
+    command -v "$tool" > /dev/null 2>&1 || missing+=("$tool")
+  done
+  if (( ${#missing[@]} > 0 )); then
+    echo "error: required tool(s) not found on \$PATH: ${missing[*]}" >&2
+    return 1
+  fi
+}
+
 gr::config_file() {
   echo "$(gr::data_dir)/config.ini"
 }

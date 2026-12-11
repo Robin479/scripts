@@ -8,23 +8,33 @@ add_blog_raw="${args[--add-blog]:-}"
 remove_blog_ids="${args[--remove-blog]:-}"
 add_badge_raw="${args[--add-badge]:-}"
 remove_badge_raw="${args[--remove-badge]:-}"
+add_collection_raw="${args[--add-collection]:-}"
+remove_collection_raw="${args[--remove-collection]:-}"
 
 # `-v`, not `-n`: an explicit empty --blogs/--badges means "clear the list".
 replace_blogs=0
 [[ -v args[--blogs] ]] && replace_blogs=1
 replace_badges=0
 [[ -v args[--badges] ]] && replace_badges=1
+replace_collections=0
+[[ -v args[--collections] ]] && replace_collections=1
 
 if [[ -z "$title" && -z "$start_raw" && -z "$end_raw" \
       && "$replace_blogs" -eq 0 && -z "$add_blog_raw" && -z "$remove_blog_ids" \
-      && "$replace_badges" -eq 0 && -z "$add_badge_raw" && -z "$remove_badge_raw" ]]; then
-  echo "error: give at least one of --title, --start, --end, --blogs, --add-blog, --remove-blog, --badges, --add-badge, --remove-badge" >&2
+      && "$replace_badges" -eq 0 && -z "$add_badge_raw" && -z "$remove_badge_raw" \
+      && "$replace_collections" -eq 0 && -z "$add_collection_raw" && -z "$remove_collection_raw" \
+      && ! -v args[--blog-window] && ! -v args[--collection-window] ]]; then
+  echo "error: give at least one of --title, --start, --end, --blogs, --add-blog, --remove-blog, --blog-window, --collections, --add-collection, --remove-collection, --collection-window, --badges, --add-badge, --remove-badge" >&2
   exit 1
 fi
 
 # Replace plus incremental change of the same list is ambiguous -- refuse.
 if [[ "$replace_blogs" -eq 1 ]] && [[ -n "$add_blog_raw" || -n "$remove_blog_ids" ]]; then
   echo "error: --blogs can't be combined with --add-blog/--remove-blog" >&2
+  exit 1
+fi
+if [[ "$replace_collections" -eq 1 ]] && [[ -n "$add_collection_raw" || -n "$remove_collection_raw" ]]; then
+  echo "error: --collections can't be combined with --add-collection/--remove-collection" >&2
   exit 1
 fi
 if [[ "$replace_badges" -eq 1 ]] && [[ -n "$add_badge_raw" || -n "$remove_badge_raw" ]]; then
@@ -108,6 +118,66 @@ if [[ "$replace_blogs" -eq 1 ]]; then
   done
 fi
 
+# --add-collection / --collections specs ('<id>' or '<id>:<name>'): each
+# collection must exist; untitled entries keep their current name, else the
+# collection's own title. Both fill add_collection_* (--collections clears first).
+add_collection_ids=()
+add_collection_names=()
+collection_specs=()
+if [[ -n "$add_collection_raw" ]]; then
+  eval "collection_specs=(${args[--add-collection]})"
+elif [[ "$replace_collections" -eq 1 && -n "${args[--collections]}" ]]; then
+  IFS=',' read -r -a collection_specs <<<"${args[--collections]}"
+fi
+for spec in "${collection_specs[@]}"; do
+  current="$(jq -r --arg cid "${spec%%:*}" '(.collections // [])[] | select(.collection_id == $cid) | .name // empty' "$file")"
+  parsed="$(gr::challenge_collection_spec "$spec" "$current")" || exit 1
+  add_collection_ids+=("${parsed%%$'\t'*}")
+  add_collection_names+=("${parsed#*$'\t'}")
+done
+remove_collection_ids=()
+[[ -n "$remove_collection_raw" ]] && eval "remove_collection_ids=(${args[--remove-collection]})"
+
+# --blog-window/--collection-window: each must name a list that's linked
+# once this edit's adds/removals are applied, and fit the resulting window.
+window_kinds=()
+window_ids=()
+window_starts=()
+window_ends=()
+for kind in blog collection; do
+  [[ -v args[--$kind-window] ]] || continue
+  if [[ "$kind" == blog ]]; then
+    if [[ "$replace_blogs" -eq 1 ]]; then
+      linked=" ${add_blog_ids[*]} "
+    else
+      linked=" $(jq -r '[(.blogs // [])[].blog_id] | join(" ")' "$file") ${add_blog_ids[*]} "
+      for r in $remove_blog_ids; do linked="${linked// $r / }"; done
+    fi
+  else
+    if [[ "$replace_collections" -eq 1 ]]; then
+      linked=" ${add_collection_ids[*]} "
+    else
+      linked=" $(jq -r '[(.collections // [])[].collection_id] | join(" ")' "$file") ${add_collection_ids[*]} "
+      for r in "${remove_collection_ids[@]}"; do linked="${linked// $r / }"; done
+    fi
+  fi
+  window_specs=()
+  eval "window_specs=(${args[--$kind-window]})"
+  for spec in "${window_specs[@]}"; do
+    parsed="$(gr::parse_link_window_spec "$spec" "--$kind-window")" || exit 1
+    IFS=$'\t' read -r w_id w_start w_end <<<"$parsed"
+    if [[ "$linked" != *" $w_id "* ]]; then
+      echo "error: --$kind-window names $kind $w_id, which isn't linked to this challenge" >&2
+      exit 1
+    fi
+    gr::check_link_window_bounds "$w_start" "$w_end" "$effective_start" "$effective_end" "$spec" || exit 1
+    window_kinds+=("$kind")
+    window_ids+=("$w_id")
+    window_starts+=("$w_start")
+    window_ends+=("$w_end")
+  done
+done
+
 # Parse --add-badge specs ('<count>' or '<count>:<name>') up front.
 add_badge_counts=()
 add_badge_names=()
@@ -183,6 +253,25 @@ for i in "${!add_blog_ids[@]}"; do
   fi
 done
 
+if [[ "$replace_collections" -eq 1 ]]; then
+  gr::clear_challenge_collections "$id" || exit 1
+  echo "$id -> collections cleared"
+fi
+
+for i in "${!add_collection_ids[@]}"; do
+  gr::add_challenge_collection "$id" "${add_collection_ids[$i]}" "${add_collection_names[$i]}" || exit 1
+  if [[ -n "${add_collection_names[$i]}" ]]; then
+    echo "$id -> collection ${add_collection_ids[$i]} added/updated (\"${add_collection_names[$i]}\")"
+  else
+    echo "$id -> collection ${add_collection_ids[$i]} added/updated"
+  fi
+done
+
+for i in "${!window_ids[@]}"; do
+  gr::set_challenge_link_window "$id" "${window_kinds[$i]}s" "${window_kinds[$i]}_id" "${window_ids[$i]}" "${window_starts[$i]}" "${window_ends[$i]}" || exit 1
+  echo "$id -> ${window_kinds[$i]} ${window_ids[$i]} window: ${window_starts[$i]:-(default)} to ${window_ends[$i]:-(default)}"
+done
+
 if [[ "$replace_badges" -eq 1 ]]; then
   gr::clear_challenge_count_badges "$id" || exit 1
   echo "$id -> badges cleared"
@@ -212,6 +301,20 @@ if [[ -n "$remove_blog_ids" ]]; then
     fi
   done
   echo "Removed $ok blog(s)."
+fi
+
+if [[ "${#remove_collection_ids[@]}" -gt 0 ]]; then
+  ok=0
+  for cid in "${remove_collection_ids[@]}"; do
+    if gr::remove_challenge_collection "$id" "$cid"; then
+      echo "$id -> collection $cid removed"
+      ok=$((ok + 1))
+    else
+      echo "$id -> collection $cid not on this challenge" >&2
+      fail=$((fail + 1))
+    fi
+  done
+  echo "Removed $ok collection(s)."
 fi
 
 if [[ "${#remove_badge_counts[@]}" -gt 0 ]]; then

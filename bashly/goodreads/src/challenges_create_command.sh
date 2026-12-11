@@ -182,6 +182,55 @@ else
   done
 fi
 
+# Linked collections: no default list; each must exist, default name its title.
+if [[ -v args[--collections] && -v args[--collection] ]]; then
+  echo "error: --collections and --collection are mutually exclusive -- use one or the other" >&2
+  exit 1
+fi
+collection_specs=()
+if [[ -v args[--collection] ]]; then
+  # Same %q/eval round-trip as --badge.
+  eval "collection_specs=(${args[--collection]})"
+elif [[ -n "${args[--collections]:-}" ]]; then
+  IFS=',' read -r -a collection_specs <<<"${args[--collections]}"
+fi
+collection_ids=()
+collection_titles=()
+for spec in "${collection_specs[@]}"; do
+  parsed="$(gr::challenge_collection_spec "$spec")" || exit 1
+  collection_ids+=("${parsed%%$'\t'*}")
+  collection_titles+=("${parsed#*$'\t'}")
+done
+
+# --blog-window/--collection-window: each must name a list linked here.
+window_kinds=()
+window_ids=()
+window_starts=()
+window_ends=()
+for kind in blog collection; do
+  [[ -v args[--$kind-window] ]] || continue
+  window_specs=()
+  eval "window_specs=(${args[--$kind-window]})"
+  for spec in "${window_specs[@]}"; do
+    parsed="$(gr::parse_link_window_spec "$spec" "--$kind-window")" || exit 1
+    IFS=$'\t' read -r w_id w_start w_end <<<"$parsed"
+    if [[ "$kind" == blog ]]; then
+      linked=" ${blog_ids[*]} "
+    else
+      linked=" ${collection_ids[*]} "
+    fi
+    if [[ "$linked" != *" $w_id "* ]]; then
+      echo "error: --$kind-window names $kind $w_id, which isn't linked to this challenge" >&2
+      exit 1
+    fi
+    gr::check_link_window_bounds "$w_start" "$w_end" "$start" "$end" "$spec" || exit 1
+    window_kinds+=("$kind")
+    window_ids+=("$w_id")
+    window_starts+=("$w_start")
+    window_ends+=("$w_end")
+  done
+done
+
 id="$(gr::create_challenge "$title" "$start" "$end" "$id_raw")"
 
 for i in "${!badge_counts[@]}"; do
@@ -190,6 +239,14 @@ done
 
 for i in "${!blog_ids[@]}"; do
   gr::add_challenge_blog "$id" "${blog_ids[$i]}" "${blog_titles[$i]}" || exit 1
+done
+
+for i in "${!collection_ids[@]}"; do
+  gr::add_challenge_collection "$id" "${collection_ids[$i]}" "${collection_titles[$i]}" || exit 1
+done
+
+for i in "${!window_ids[@]}"; do
+  gr::set_challenge_link_window "$id" "${window_kinds[$i]}s" "${window_kinds[$i]}_id" "${window_ids[$i]}" "${window_starts[$i]}" "${window_ends[$i]}" || exit 1
 done
 
 echo "Created challenge $id: $title ($start to $end)"
@@ -217,3 +274,18 @@ if [[ "${#blog_ids[@]}" -gt 0 ]]; then
   printed="$(IFS=', '; echo "${printed_blogs[*]}")"
   echo "Linked blog posts: $printed"
 fi
+if [[ "${#collection_ids[@]}" -gt 0 ]]; then
+  printed_collections=()
+  for i in "${!collection_ids[@]}"; do
+    if [[ -n "${collection_titles[$i]}" ]]; then
+      printed_collections+=("${collection_ids[$i]}:${collection_titles[$i]}")
+    else
+      printed_collections+=("${collection_ids[$i]}")
+    fi
+  done
+  printed="$(IFS=', '; echo "${printed_collections[*]}")"
+  echo "Linked collections: $printed"
+fi
+for i in "${!window_ids[@]}"; do
+  echo "Window of ${window_kinds[$i]} ${window_ids[$i]}: ${window_starts[$i]:-(default)} to ${window_ends[$i]:-(default)}"
+done

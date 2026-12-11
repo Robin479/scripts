@@ -43,26 +43,28 @@ gr::solve_book_meta() {
   ' "${files[@]}"
 }
 
-# Input: {lists: [{id, name, url?, challenges: [challenge_id], books: [book_id]}],
-# meta: gr::solve_book_meta, read: [{book_id, added}], prefs: {book_id: p},
-# challenges: [{challenge_id, title, start, end, max_badge, badge}],
-# reread_pref}.
+# Input: {lists: [{id, name, url?, challenges: [challenge_id], windows:
+# [{challenge_id, start, end}], books: [book_id]}], meta: gr::solve_book_meta,
+# read: [{book_id, added}], prefs: {book_id: p}, challenges: [{challenge_id,
+# title, start, end, max_badge, badge}], reread_pref}.
 #
 # Books become works (w<work id>, or b<book id> uncached); lists are sorted
-# canonically. Read during a challenge covers that challenge's (and
-# challenge-less) lists; read before gets reread_pref unless prefs overrides.
+# canonically. A read within one of a list's windows covers it (a list
+# without windows: read during one of its challenges, or any); read before
+# a list's window drops the work from that list (unless its pref > -1); read
+# before a challenge gets reread_pref unless prefs overrides.
 # pref >= 1 pins a work, pref <= -1 excludes it.
 gr::solve_prepare() {
   jq -c '
     . as $in
     | def wkey: ($in.meta[.].work) as $w | if $w == null then "b\(.)" else "w\($w)" end;
 
-    # Canonical lists; identical ones are merged.
+    # Canonical lists; identical ones (same works and windows) are merged.
     ($in.lists
-      | map(. + {works: (.books | map(wkey) | unique)})
-      | group_by(.works)
-      | map({ids: map(.id), names: map(.name), urls: map(.url // empty), challenges: (map(.challenges // [] | .[]) | unique), works: .[0].works})
-      | sort_by([(.works | length), .works])
+      | map(. + {works: (.books | map(wkey) | unique), windows: (.windows // [] | unique)})
+      | group_by([.works, .windows])
+      | map({ids: map(.id), names: map(.name), urls: map(.url // empty), challenges: (map(.challenges // [] | .[]) | unique), windows: .[0].windows, works: .[0].works})
+      | sort_by([(.works | length), .works, .windows])
     ) as $lists
 
     # Editions per work, with the lists each appears in.
@@ -96,16 +98,35 @@ gr::solve_prepare() {
     | ($pref | to_entries | map(select(.value >= 1) | .key) - $done | . - (. - $listed)) as $pinned
     | ($pref | to_entries | map(select(.value <= -1) | .key) - $done | . - (. - $listed)) as $excluded
 
+    # Explicit preferences only (no reread default), per work.
+    | ($in.prefs | to_entries | map({key: (.key | wkey), value: .value}) | from_entries) as $explicit_pref
+
     | ($lists | map(
         . as $l
-        # Read during one of the challenges of this list (any, if it has none).
-        | ([$read[] | select(.when == "during")
-            | select(($l.challenges | length) == 0 or any(.during[]; . as $c | $l.challenges | index($c)))
-            | .work] | unique) as $done_here
+        # A read covers a list if finished within one of its windows (one per
+        # challenge; see GR_CHALLENGE_LINK_WINDOW_JQ_DEF); a challenge-less
+        # list: during one of the challenges (any, if it has none).
+        | def covers:
+            if ($l.windows | length) > 0 then .added as $a | any($l.windows[]; $a >= .start and $a <= .end)
+            else .when == "during" and (($l.challenges | length) == 0 or any(.during[]; . as $c | $l.challenges | index($c)))
+            end;
+        ([$read[] | select(covers) | .work] | unique) as $done_here
         | ($l.works - ($l.works - $done_here)) as $done_by
         | ($l.works - ($l.works - $pinned)) as $pinned_by
-        | ($l.works - $excluded) as $available
-        | . + {done_by: $done_by, pinned_by: $pinned_by, available: $available, status: (
+        # Read before the list window opened: it can only count as a re-read,
+        # so it drops out of this list unless its explicit pref (else
+        # reread_pref) is above -1.
+        | (if ($l.windows | length) > 0 then
+            ([$l.windows[].start] | min) as $open
+            | [$read[] | select(.added < $open)]
+            | {all: (map(.work) | unique), during: (map(select(.when == "during") | .work) | unique)}
+            | map_values(. as $x | $x - ($x - $l.works) - $done_by)
+          else {all: [], during: []} end) as $read_before
+        | [$read_before.all[] | select(($explicit_pref[.] // $in.reread_pref) <= -1)] as $blocked
+        | ($l.works - $excluded - $blocked) as $available
+        # Reported: only reads during a challenge but before this list window
+        # (reads before the challenge are the usual reread case).
+        | . + {done_by: $done_by, pinned_by: $pinned_by, read_before: $read_before.during, available: $available, status: (
             if ($done_by | length) > 0 then "done"
             elif ($pinned_by | length) > 0 then "pinned"
             elif ($available | length) == 0 then "uncoverable"
@@ -123,9 +144,9 @@ gr::solve_prepare() {
        | sort_by(.sig)
     ) as $groups
 
-    | ([$groups[].works[]] + $done + $pinned | unique) as $all_works
+    | ([$groups[].works[]] + $done + $pinned + [$lists[].read_before[]] | unique) as $all_works
     | {
-        lists: [$lists[] | {ids, names, urls, challenges, status, size: (.works | length), done_by, pinned_by}],
+        lists: [$lists[] | {ids, names, urls, challenges, windows, status, size: (.works | length), done_by, pinned_by, read_before}],
         open: [$open[] | .ids],
         open_urls: [$open[] | .urls],
         n: ($open | length),
@@ -410,7 +431,11 @@ gr::solve_format() {
         (.status + (
           if .status == "done" then ": " + (.done_by | map(($p.works[.].title | if . then strip_tagline else . end) // .) | join(", "))
           elif .status == "pinned" then ": " + (.pinned_by | map(($p.works[.].title | if . then strip_tagline else . end) // .) | join(", "))
-          else "" end))
+          else "" end)
+          # A window narrower than the challenge window, and reads before it.
+          + ([(.windows // [])[] | . as $w | select(any($p.challenges[]; .challenge_id == $w.challenge_id and (.start != $w.start or .end != $w.end))) | "\(.start) to \(.end)"]
+             | if length > 0 then " · window " + join(", ") else "" end)
+          + ((.read_before // []) | if length > 0 then " · read before its window: " + (map(($p.works[.].title | if . then strip_tagline else . end) // .) | join(", ")) else "" end))
       ] | @tsv],
       summary: (if ($r | length) == 0 then
           (if $p.n == 0 then "Nothing left to solve: every list is done, pinned or uncoverable." else "No solutions with \($c | range) more book(s)." end)

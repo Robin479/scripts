@@ -19,7 +19,8 @@ fields; `fetch`/`list`/`get`/`remove`), `blogs` (blog post cache;
 `fetch`/`list`/`get`/`remove`/`challenge`), `challenges` (manually curated;
 `create`/`list`/`get`/`edit`/`remove`, plus `challenges blogs`/`badges
 add`/`remove`), `collections` (local, hand-curated book lists: books read,
-solver preferences; `create`/`list`/`get`/`edit`/`remove`), `solve` (the
+solver preferences, challenge lists not backed by a blog post; may
+reference other collections; `create`/`list`/`get`/`edit`/`remove`), `solve` (the
 hitting-set solver picking books toward a challenge's badges) and `config`.
 Not designed yet: shelves and reading progress (online shelves are meant to
 replace the `read` collection eventually).
@@ -37,6 +38,11 @@ fully automated association.
 
 - **Interaction stack**: `curl` for HTTP, `xidel` for HTML/XML parsing and
   extraction, `jq` for JSON. No other scraping/HTTP libraries.
+- **Required tools**: `gr::require_tools` (`src/lib/goodreads.sh`, run from
+  `before.sh`) fails every command except `completions` up front if any of
+  `GR_REQUIRED_TOOLS` (`jq`, `xidel`) is missing from `$PATH` — their calls
+  are often silenced, so a missing one would otherwise look like "nothing
+  found". curl is resolved separately (`gr::init_curl_cmd`).
 - **All HTTP GETs go through `gr::http_get <url>`** (`src/lib/http.sh`) —
   never call `curl` directly for a GET. It prints the response body to
   stdout and nothing else; the caller decides what to do with it.
@@ -848,11 +854,14 @@ would mean parsing `COMP_WORDS`).
 **No discovery, unlike `blogs fetch`** — no goodreads.com page lists "all
 books"; a book only becomes known through an explicit id. So `fetch` takes
 ids from: explicit `book_id...`, `--blog <blog_id>` (repeatable; every book
-in that post's `book_sections`), `--challenge <challenge_id>` (repeatable;
-every book in any blog post linked to that challenge), or `--all` (every cached book). The
-first three combine and are deduped (`sort -n -u`) into one pool — books
-repeat across posts (a challenge's posts share many books), so the dedup
-matters; `--all` is mutually exclusive with them. With none of the four,
+in that post's `book_sections`), `--collection <collection_id>` (repeatable;
+every book of the collection, references resolved recursively — see
+"Collections" › composition), `--challenge <challenge_id>` (repeatable;
+every book in any blog post or collection linked to that challenge), or
+`--all` (every cached book). The first four combine and are deduped (`sort
+-n -u`) into one pool — books repeat across posts (a challenge's posts share
+many books), so the dedup matters; `--all` is mutually exclusive with them.
+With none of the five,
 `fetch` behaves as `--challenge <default>`, the default being what
 `challenges get` (and `solve`) pick without an id: the unfinished challenge
 ending soonest, else the latest ended one (`gr::default_challenge_id`);
@@ -861,7 +870,9 @@ with no challenges at all it's a usage error.
 **`--challenge`** resolves the challenge's `.blogs[].blog_id`
 (`gr::require_challenge_file`, same lookup and `error: no challenge <id>` as
 `challenges get`), merges them into the `--blog` ids (deduped), then goes
-through the exact same `--blog` expansion — no separate code path. A
+through the exact same `--blog` expansion — no separate code path. Likewise
+its `.collections[].collection_id` join the `--collection` ids, expanded in
+one `gr::collection_book_ids` call. A
 challenge without linked posts prints `note: challenge <id> has no linked
 blog posts` (like `--blog`'s `note: blog post <id> has no books to
 extract`) — a valid empty result, not an error. A blog post that can't be
@@ -1391,6 +1402,15 @@ date is this year's, or last year's if that would be in the future; also
 accepts `Mon DD, YYYY`; unknown formats give nothing, and such a card is
 always kept and never ends the scan).
 
+**Empty page 1 is an error**: the xidel call is silenced (`2>/dev/null ||
+true`), so a missing/failing xidel or changed card markup yields zero cards,
+which the end-of-listing check would read as "listing exhausted" — a silent
+"No new blog posts found" with the marker left untouched. That happened on
+a freshly set-up machine without xidel (2026-11/12, ~3 weeks unnoticed). So
+zero cards on page 1 fails discovery (`error: no listing cards found ...`,
+page saved via `gr::save_bad_response`); later pages may legitimately be
+empty.
+
 **Ordering**: the listing is date-ordered, but posts sharing a date come
 in no stable order (the same day's posts differ in order between
 `articles` and `all`, and an older post id can be published later) — so
@@ -1616,14 +1636,35 @@ confirmation prompt, even for `--all` (same non-interactive precedent as
 books count toward which badge) is behind a step-up-auth wall no
 long-lived session can satisfy (see "Blog post cache"), so there's no
 discovery scan. The user records a challenge's title/time window, then
-links the `blogs`-cached posts and book-count badges that apply
-(`challenges create`/`edit`).
+links the `blogs`-cached posts, collections and book-count badges that apply
+(`challenges create`/`edit`). Collections cover badge lists that aren't a
+blog post (e.g. "read any Goodreads Choice Awards winner or nominee"): the
+user (or Claude) mirrors the list into a collection by hand — deliberately
+no list-specific scraping (user decision).
 
 **Schema** (`challenges/<id>.json`, pretty-printed, sorted keys, like
 `books`/`blogs`): `challenge_id`, `title`, `start`, `end` (plain
 `YYYY-MM-DD`; parsed liberally via `date -d` at the CLI layer), `blogs`
-(array of `{blog_id, name}`), `count_badges` (array of `{count, name}`).
-Both lists may legitimately stay `[]` forever (user decision). They're
+(array of `{blog_id, name}`), `collections` (array of `{collection_id,
+name}`; absent in files written before it existed, so always read as
+`.collections // []`), `count_badges` (array of `{count, name}`). All lists
+may legitimately stay `[]` forever (user decision).
+
+**List windows** (user decision): each linked list (blog post or
+collection) is a badge with its own window — a book must be *finished*
+within it to count. Goodreads reveals list badges during the challenge
+(the blog post is published on or slightly before the reveal date), and a
+badge never starts before or ends after its challenge. So a link entry may
+carry optional explicit `start`/`end`, and the effective window
+(`GR_CHALLENGE_LINK_WINDOW_JQ_DEF`, used by `challenges get` and `solve`)
+is: start = max(challenge start, explicit `start` // the post's cached
+`published` date (blogs only; `gr::blog_published`, never fetches) //
+challenge start); end = min(challenge end, explicit `end` // challenge end).
+Clamped at use, so editing the challenge window can't push a list window
+outside it; explicit dates outside the challenge window are rejected when
+set (`gr::check_link_window_bounds`). The window lives on the link, not on
+the collection: one collection may serve several challenges. Book-count
+badges (`count_badges`) keep the challenge window. They're
 lists of objects, not bare ids/integers, so each entry can carry the
 `name` of the badge it earns. `name` is optional: `null` when not given,
 never `""` (absence as a real state, like blogs' `.challenge`).
@@ -1667,8 +1708,9 @@ format constraint (`--id book-club-pick` is fine).
 
 ### Storage helpers
 
-**`gr::add_challenge_blog`/`gr::add_challenge_count_badge` are upserts**
-keyed by `blog_id`/`count`: an existing entry only gets its `name` replaced
+**`gr::add_challenge_blog`/`gr::add_challenge_collection`/
+`gr::add_challenge_count_badge` are upserts** keyed by
+`blog_id`/`collection_id`/`count`: an existing entry only gets its `name` replaced
 in place (preserving add/display order); an empty name is stored as
 `null`. `count_badges` is re-sorted by `count` after every write
 (ascending display regardless of add order); `blogs` keeps add order, which
@@ -1704,10 +1746,10 @@ via `--arg`). Never stored — it changes as time passes.
 
 ## `challenges` commands (implemented)
 
-`challenges create` (alias `new`) `[--id <id>] [--title <title>] [--start <date>] [--end <date>] [--badges <specs> | --badge <spec>... | --no-badges] [--blogs <specs> | --blog <spec>... | --no-blogs] [--no-goals]`,
+`challenges create` (alias `new`) `[--id <id>] [--title <title>] [--start <date>] [--end <date>] [--badges <specs> | --badge <spec>... | --no-badges] [--blogs <specs> | --blog <spec>... | --no-blogs] [--collections <specs> | --collection <spec>...] [--no-goals]`,
 `challenges list` (alias `ls`, the group's `default: force` command),
 `challenges get [challenge_id] [--json|-J]`,
-`challenges edit <challenge_id> [--title <title>] [--start <date>] [--end <date>] [--blogs <specs> | --add-blog <spec>... --remove-blog <blog_id>...] [--badges <specs> | --add-badge <spec>... --remove-badge <count>...]`,
+`challenges edit <challenge_id> [--title <title>] [--start <date>] [--end <date>] [--blogs <specs> | --add-blog <spec>... --remove-blog <blog_id>...] [--collections <specs> | --add-collection <spec>... --remove-collection <collection_id>...] [--badges <specs> | --add-badge <spec>... --remove-badge <count>...]`,
 `challenges remove [challenge_id...] [--all]` (alias `rm`).
 Source: `src/bashly.yml`, one `src/challenges_*_command.sh` per leaf
 command. Managing a challenge's blogs/badges is part of `edit` (user
@@ -1827,6 +1869,19 @@ making quarterly challenges" (`gr::default_challenge_*`):
 - **`--no-blogs`**: same superfluous-not-conflicting treatment as
   `--no-badges` (`blogs_given`, set by either flag, is checked before
   `$no_blogs`).
+- **`--collections <specs>`** / repeatable **`--collection
+  <id>[:<title>]`** (mutually exclusive, same `%q`/`eval` round-trip): no
+  default list, hence no `--no-collections`, and `--no-goals` doesn't touch
+  them. Each collection must exist (`gr::challenge_collection_spec`, also
+  used by `edit`); an untitled entry defaults to the collection's own
+  `title` (else unnamed). Printed as `Linked collections: …`.
+- **`--blog-window`** / **`--collection-window <id>=<start>..<end>`**
+  (repeatable, also on `edit`): explicit list window (see "List windows";
+  either date may be empty = default, `<id>=-` resets both;
+  `gr::parse_link_window_spec`). The id must be linked by the same call
+  (`edit`: linked once its adds/removals apply), and the dates must lie
+  within the (resulting) challenge window. Stored via
+  `gr::set_challenge_link_window` after the links are added.
 
 **`--no-goals`** = `--no-badges --no-blogs`: it forces the script's local
 `no_badges`/`no_blogs` to `1` up front, before the superfluous checks, so
@@ -1861,7 +1916,8 @@ future changes to the defaults.
 No filtering/paging flags (unlike `books`/`blogs list`): challenges are
 few and hand-curated. Sorted by `start` (chronological). Columns: `id,
 title, start, end, status, blogs, badges` (`blogs`/`badges` = list
-lengths), `column -t -R 1,6,7` (id and counts right-aligned). Status via
+lengths; also `collections`), `column -t -R 1,6,7,8` (id and counts
+right-aligned). Status via
 `GR_CHALLENGE_STATUS_JQ_DEF`.
 
 ### `get`
@@ -1878,8 +1934,10 @@ Run 'goodreads challenges create' to add one.` Both helpers return
 
 Pretty output follows `books get`'s shape (one jq call with
 `GR_CHALLENGE_STATUS_JQ_DEF` emitting an object, formatted in bash): meta
-`[title, "<start> to <end> (<status>)"]`, then `Blogs (N):` and `Badges
-(N):` tables (each `column -t -R 1` + `sed 's/^/  /'`, like `books get`'s
+`[title, "<start> to <end> (<status>)"]`, then `Blogs (N):`, `Collections
+(N):` (id, name, resolved book count or `(missing)`, the collection's
+`url` if it has one; both lists end with `window <start> to <end>` where a
+list's effective window differs from the challenge's) and `Badges (N):` tables (each `column -t -R 1` + `sed 's/^/  /'`, like `books get`'s
 series table), each omitted when empty. Blogs columns: `blog_id`, `name`
 (or `(unnamed)`), url (`https://www.goodreads.com/blog/show/<id>`); badges
 columns: `count`, `name` (or `(unnamed)`). `--json` `cat`s the file.
@@ -1928,8 +1986,15 @@ existing `start`). `gr::update_challenge` merges `--title`/`--start`/
   removed` / `<id> -> no <count>-book badge on this challenge`) plus a
   summary (`Removed N blog(s).` / `Removed N badge(s).`); exit 1 if any
   requested removal wasn't present (like `blogs remove`).
+- **`--collections`** / **`--add-collection`** / **`--remove-collection`**:
+  same shapes and reports as the blog flags (`collection <id>
+  added/updated`, `not on this challenge`, exit 1). Added collections must
+  exist; an untitled entry keeps its current name, else the collection's
+  title. Removal doesn't check existence, so a dangling link can be dropped.
 - Write order: title/start/end update, blogs clear (`--blogs`), blog adds,
-  badges clear (`--badges`), badge adds, blog removals, badge removals.
+  collections clear, collection adds, list windows, badges clear
+  (`--badges`), badge adds, blog removals, collection removals, badge
+  removals.
   Not semantically load-bearing — an add and a remove of the same kind
   can't target the same key in a way where order matters.
 
@@ -1950,8 +2015,13 @@ replaced by the goodreads "read" shelf). Source:
 `src/lib/goodreads_collections.sh`, `src/collections_*_command.sh`.
 
 **Schema** (`collections/<id>.json`, pretty-printed, sorted keys):
-`collection_id`, `title` (`null` when unset, never `""`), `books` (array of
-`{book_id, added, pref?}`, kept sorted by numeric `book_id`).
+`collection_id`, `title` and `url` (`null` when unset, never `""`), `books`
+(array of `{book_id, added, pref?}`, kept sorted by numeric `book_id`),
+`collections` (referenced collection ids, sorted, unique). `url` and
+`collections` are absent in older files — always read with `// null` /
+`// []`.
+- `url`: the page the collection mirrors (e.g. a Choice Awards category).
+  `get` shows it; `solve` uses it as the list's link, like a blog post's.
 - `added` (`YYYY-MM-DD`, default today, `--date` to set) is when the book
   entered the collection — for a read collection, the date read. **It
   carries meaning for the solver** (see "Solver" › read books): read during
@@ -1965,12 +2035,41 @@ replaced by the goodreads "read" shelf). Source:
 `challenges create --id`). `read` and `prefs` are the ids `solve` picks up
 by default.
 
-**Commands** (mirroring `challenges`): `list|ls` (default: id, title, book
-count, first/last `added`), `create|new <id> [--title] [--books <refs>]
-[--date d] [--pref p]`, `get <id> [--json]` (book table with titles from the
-book cache, never fetching), `edit <id> [--title t] [--books <refs> |
---add-book <refs>... --remove-book <refs>...] [--date d] [--pref p|-]`,
-`remove|rm <id>... | --all`.
+**Composition** (user decision): a collection may reference other
+collections; wherever a collection serves as a *list* (a challenge's linked
+collection, `solve --collection`, `books fetch --collection`/`--challenge`)
+its books are its own plus those of every collection it references,
+recursively, de-duplicated (`gr::collection_book_ids`, numeric order). The
+intended use: one collection per Choice Awards category, plus one that
+references them all and is linked to the challenge.
+- Only for lists. **`--read`/`--prefs` collections don't resolve
+  references** — they're read via `.books` directly, since their per-book
+  `added`/`pref` would be ambiguous across referenced collections.
+- **Cycles are allowed** (user decision: avoid them, but don't forbid
+  them). `gr::collection_closure` walks references breadth-first with a
+  visited set, so a cycle (or self-reference) just ends the walk; every
+  collection is read once. `create`/`edit` print a `note:` when the edited
+  collection ends up on a cycle (`gr::collection_in_cycle`).
+- References are by id, not copied: an added reference must exist
+  (`error: no collection <id>`, except a self-reference); later removal of
+  the target leaves it dangling — `remove` warns which collections and
+  challenges still reference it (`gr::collection_referrers`), resolution
+  skips it with a `warning:` (silenced via `GR_COLLECTION_QUIET=1` for
+  count columns), `get` shows it as `(missing)`. A challenge linking a
+  *missing* collection makes `solve` fail (`error: no collection <id>`).
+
+**Commands** (mirroring `challenges`): `list|ls` (default: id, title, own
+book count, reference count, `total` = resolved book count, first/last
+`added`), `create|new <id> [--title] [--url] [--books <refs>] [--date d]
+[--pref p] [--collections <ids>]`, `get <id> [--json]` (url, resolved total
+and a referenced-collections table when there are references, then the own
+book table with titles from the book cache, never fetching), `edit <id>
+[--title t] [--url u] [--books <refs> | --add-book <refs>... --remove-book
+<refs>...] [--date d] [--pref p|-] [--collections <ids> | --add-collection
+<ids>... --remove-collection <ids>...]`, `remove|rm <id>... | --all`.
+- Collection refs (`gr::parse_collection_refs`): comma/space-separated ids.
+  `--add-collection` of an already referenced one reports `already
+  referenced` (nothing to update, so no upsert question here).
 - Book refs (`gr::parse_book_refs`): comma/space-separated, each a bare id,
   `<id>-<slug>`, or a `.../book/show/<id>...` URL (pasted from a browser).
 - `--add-book` is an upsert: an existing book keeps its `added`/`pref`
@@ -1989,14 +2088,21 @@ search runs over *signature groups*, not books (2026Q3: 8 lists, 850 books,
 
 **Pipeline** (`src/lib/goodreads_solver.sh`; each stage is one jq program,
 JSON in/out, so they can be tested in isolation):
-1. `solve_command.sh` gathers the input: lists (`gr::blog_json` per blog,
-   `{id, name, url, challenges, books}`; `url` is the list's short link,
-   shown in the report's lists table and on single-list picks, so a future
-   shelf or collection source just supplies its own) from every `--challenge` (repeatable;
-   the positional `challenge_id` is shorthand for one; none and no
-   `--blog` → `gr::next_ending_challenge`, else `gr::latest_challenge`)
-   plus any `--blog`. All challenges' lists form **one** problem (user
-   decision); a post on several challenges is one list belonging to all.
+1. `solve_command.sh` gathers the input: lists (`{id, name, url,
+   challenges, books}`; from `gr::blog_json` per blog post, or
+   `gr::collection_book_ids` per collection, references resolved; `url` is
+   the list's link — the post's short link or the collection's `url`, may
+   be null — shown in the report's lists table and on single-list picks)
+   from every `--challenge` (repeatable; the positional `challenge_id` is
+   shorthand for one; none and no `--blog`/`--collection` →
+   `gr::next_ending_challenge`, else `gr::latest_challenge`) — its blog
+   posts and collections — plus any `--blog`/`--collection`. All
+   challenges' lists form **one** problem (user decision); a post or
+   collection on several challenges is one list belonging to all (entries
+   are keyed by kind + id). A list's id is the blog id or collection id.
+   Each list also carries `windows`: its effective window per challenge
+   (see "Reading challenges" › list windows); none for challenge-less
+   `--blog`/`--collection` lists.
    Also book metadata (`gr::solve_book_meta`, **cache
    only** — a warning names how many listed books aren't cached and
    suggests `books fetch --challenge`), the read collection, merged prefs,
@@ -2006,14 +2112,25 @@ JSON in/out, so they can be tested in isolation):
      `w<work.legacyId>`, or `b<book_id>` without cached metadata. Editions
      of one work on different lists then overlap (2026Q3 has 13 such
      works); the output lists each work's editions with their lists.
-   - Lists are canonicalized (sorted by size, then works; identical lists
-     merged), so input order never changes the groups or the cache key.
+   - Lists are canonicalized (sorted by size, then works, then windows;
+     lists with identical works *and* windows merged), so input order never
+     changes the groups or the cache key.
    - **Read books** (`added` vs. each challenge's window): *during* a
      challenge → done, covering its lists of that challenge (and
      challenge-less `--blog` lists); *before* some challenge (or no
      challenge at all) → preference `--reread-pref` (default −1: never
      re-read); *after* every challenge → ignored. Every during-read counts
      toward that challenge's badge, on a list or not.
+   - **Per list** (lists with windows), a read covers the list only if
+     finished within one of its windows. A work read *before* the list's
+     window (earliest start) can only count as a re-read: it drops out of
+     that list's options when its explicit pref (else `--reread-pref`) is
+     ≤ −1 — per list, so it still covers other lists whose window it fits.
+     The lists table marks a narrower window (`· window …`) and names the
+     books read during a challenge but before the window (`· read before
+     its window: …`; reads before the challenge are the usual re-read case
+     and aren't listed). Challenge-less lists keep the old rule: read
+     during one of the list's challenges (any, if none).
    - **Preference** p per work: reread default < prefs collections (in
      order) < `--pref`. p ≥ 1 **pins** (covers its lists like a read book,
      but is shown and counted as part of each solution); p ≤ −1
@@ -2135,9 +2252,9 @@ all the solver needs.
   not automatic yet — see "Book metadata cache").
 - Command surface for shelves and reading progress (books, blogs and
   challenges are done).
-- Whether `solve` should accept collections (or shelves) as input lists,
-  not just blog posts — `gr::solve_prepare` already takes any `{id, name,
-  url?, challenges, books}` lists.
+- Whether `solve` should accept shelves as input lists (collections are
+  supported) — `gr::solve_prepare` takes any `{id, name, url?, challenges,
+  books}` lists.
 - Which further settings belong in `config.ini` (the `config`
   `list`/`get`/`set`/`unset` commands exist now, covering `curl_bin`,
   `http_request_interval`, `http_challenge_pause`,
@@ -2149,7 +2266,7 @@ all the solver needs.
 - **`--add-*` flags of `edit` commands shouldn't behave like an upsert**
   (user decision). Today they also update an existing entry:
   `collections edit --add-book` (re)sets an existing book's date/pref,
-  `challenges edit --add-blog`/`--add-badge` rename an existing entry
+  `challenges edit --add-blog`/`--add-collection`/`--add-badge` rename an existing entry
   ("added/updated").
 - **Revisit how books read during a challenge count toward solution size**
   (user: "it is confusing"). Today `--min-size`/`--max-size`/`--size` and
@@ -2176,8 +2293,6 @@ all the solver needs.
   current behavior):
   - `blogs_fetch_command.sh`: `was_cached` means the opposite of its name
     (0 when the file exists); the output labels are right.
-  - `challenges list`'s empty-state hint still asks for `--title
-    <title> --start <date> --end <date>`, though all three are optional.
   - `gr::discover_blog_ids` ends in `result="$(… | grep -v '^$')"`,
     which would trip `set -e` if it were ever called outside a `||`
     context (all current callers use `|| exit 1`).

@@ -132,6 +132,15 @@ gr::discover_blog_ids() {
     # (/interviews/show/) count for dates but contribute no id.
     local cards
     cards="$(xidel -s "$html" -e '//small[@class="editorialCard__timestamp"]/a/concat(@href, "|", normalize-space(.))' 2>/dev/null)" || true
+
+    # The first page always has cards; none means the markup changed (or
+    # xidel failed), not an empty listing -- don't report "nothing new".
+    if [[ "$page" -eq 1 && -z "$cards" ]]; then
+      echo "error: no listing cards found on news page 1 -- page format changed or xidel failed" >&2
+      gr::save_bad_response "$html"
+      rm -f "$html"
+      return 1
+    fi
     rm -f "$html"
 
     local line href stamp card_date id page_ids="" page_hrefs="" last_date=""

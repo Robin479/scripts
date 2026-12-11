@@ -10,9 +10,30 @@ if [[ -n "$json" ]]; then
   exit 0
 fi
 
-jq -r '.title // "(untitled)"' "$file"
+jq -r '.title // "(untitled)", (.url // empty)' "$file"
+
+mapfile -t refs < <(jq -r '(.collections // [])[]' "$file")
+if [[ "${#refs[@]}" -gt 0 ]]; then
+  total="$(gr::collection_book_ids "$id" | wc -l)"
+  echo "$total book(s) in total, including referenced collections (recursively, each book once)"
+  echo
+  echo "Collections (${#refs[@]}):"
+  for ref in "${refs[@]}"; do
+    ref_file="$(gr::collection_file "$ref")"
+    if [[ ! -f "$ref_file" ]]; then
+      printf '%s\t%s\t%s\n' "$ref" "-" "(missing)"
+    elif [[ "$ref" == "$id" ]]; then
+      printf '%s\t%s\t%s\n' "$ref" "-" "(this collection)"
+    else
+      printf '%s\t%s\t%s\n' "$ref" "$(GR_COLLECTION_QUIET=1 gr::collection_book_ids "$ref" | wc -l)" "$(jq -r '.title // "(untitled)"' "$ref_file")"
+    fi
+  done \
+    | { printf 'id\tbooks\ttitle\n'; cat; } \
+    | column -t -s $'\t' -R 2 | sed 's/^/  /'
+fi
 
 count="$(jq -r '.books | length' "$file")"
+[[ "$count" -eq 0 && "${#refs[@]}" -gt 0 ]] && exit 0
 echo
 echo "Books ($count):"
 [[ "$count" -eq 0 ]] && exit 0

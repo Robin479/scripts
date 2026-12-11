@@ -18,7 +18,7 @@ gr::require_challenge_file() {
   echo "$file"
 }
 
-# Creates a challenge with empty blogs/count_badges and prints its id.
+# Creates a challenge with empty blogs/collections/count_badges and prints its id.
 # $4, if given, is used as the id instead of gr::generate_challenge_id.
 gr::create_challenge() {
   local title="$1" start="$2" end="$3" id_override="${4:-}"
@@ -33,7 +33,7 @@ gr::create_challenge() {
     --arg title "$title" \
     --arg start "$start" \
     --arg end_date "$end" \
-    '{challenge_id: $id, title: $title, start: $start, end: $end_date, blogs: [], count_badges: []}' \
+    '{challenge_id: $id, title: $title, start: $start, end: $end_date, blogs: [], collections: [], count_badges: []}' \
     > "$(gr::challenge_file "$id")"
 
   echo "$id"
@@ -106,6 +106,51 @@ gr::remove_challenge_blog() {
   mv "$tmp_file" "$file"
 }
 
+# Upserts by collection_id, like gr::add_challenge_blog (older files may lack
+# .collections).
+gr::add_challenge_collection() {
+  local id="$1" collection_id="$2" name="${3:-}"
+  local file
+  file="$(gr::require_challenge_file "$id")" || return 1
+
+  local tmp_file
+  tmp_file="$(mktemp)"
+  trap 'rm -f "$tmp_file"; trap - RETURN' RETURN
+
+  jq -S \
+    --arg cid "$collection_id" \
+    --arg name "$name" \
+    '
+      ($name | if . == "" then null else . end) as $name
+      | .collections //= []
+      | if any(.collections[]; .collection_id == $cid) then
+          .collections |= map(if .collection_id == $cid then .name = $name else . end)
+        else
+          .collections += [{collection_id: $cid, name: $name}]
+        end
+    ' "$file" > "$tmp_file" || return 1
+
+  mv "$tmp_file" "$file"
+}
+
+# Returns 1 (nothing written) if collection_id isn't on the challenge.
+gr::remove_challenge_collection() {
+  local id="$1" collection_id="$2"
+  local file
+  file="$(gr::require_challenge_file "$id")" || return 1
+
+  if ! jq -e --arg cid "$collection_id" 'any((.collections // [])[]; .collection_id == $cid)' "$file" > /dev/null; then
+    return 1
+  fi
+
+  local tmp_file
+  tmp_file="$(mktemp)"
+  trap 'rm -f "$tmp_file"; trap - RETURN' RETURN
+
+  jq -S --arg cid "$collection_id" '.collections |= map(select(.collection_id != $cid))' "$file" > "$tmp_file" || return 1
+  mv "$tmp_file" "$file"
+}
+
 # Upserts by count, like gr::add_challenge_blog; kept sorted by count.
 gr::add_challenge_count_badge() {
   local id="$1" count="$2" name="${3:-}"
@@ -150,9 +195,13 @@ gr::remove_challenge_count_badge() {
   mv "$tmp_file" "$file"
 }
 
-# Empty .blogs / .count_badges.
+# Empty .blogs / .collections / .count_badges.
 gr::clear_challenge_blogs() {
   gr::clear_challenge_array "$1" blogs
+}
+
+gr::clear_challenge_collections() {
+  gr::clear_challenge_array "$1" collections
 }
 
 gr::clear_challenge_count_badges() {
@@ -453,4 +502,117 @@ gr::default_challenge_blogs() {
       | sort_by(.published)
       | .[].blog_id
     '
+}
+
+# Parses '<collection_id>' or '<collection_id>:<name>' spec $1 for linking to a
+# challenge and prints "<collection_id>\t<name>". The collection must exist.
+# An empty name defaults to $2 (the name already on the challenge, if any),
+# else the collection's own title (else stays empty = unnamed).
+gr::challenge_collection_spec() {
+  local spec="$1" current_name="${2:-}"
+  local cid="${spec%%:*}" cname=""
+  [[ "$spec" == *:* ]] && cname="${spec#*:}"
+  if [[ -z "$cid" || "$cid" == */* ]]; then
+    echo "error: not a collection id: $spec" >&2
+    return 1
+  fi
+  local file
+  file="$(gr::require_collection_file "$cid")" || return 1
+  [[ -z "$cname" ]] && cname="$current_name"
+  [[ -z "$cname" ]] && cname="$(jq -r '.title // empty' "$file")"
+  printf '%s\t%s\n' "$cid" "$cname"
+}
+
+# --- Per-list windows. A linked blog post/collection may carry its own
+# start/end (optional): the period in which a book must be finished to count
+# toward that list's badge. Effective window: start = the latest of the
+# challenge start and the explicit start (else, for a blog post, its
+# publish date, as a proxy for the badge's reveal); end = the earlier of the
+# challenge end and the explicit end. Clamped at use, so editing the
+# challenge window can't leave a list window outside it.
+# jq def: input = link entry; $c = challenge {start, end}; $published = the
+# post's publish date (YYYY-MM-DD) or null.
+# shellcheck disable=SC2034 # used by challenges_get/solve command jq programs
+# shellcheck disable=SC2016 # jq syntax, must not expand
+readonly GR_CHALLENGE_LINK_WINDOW_JQ_DEF='
+def link_window($c; $published):
+  {start: ([$c.start, (.start // $published // $c.start)] | max),
+   end: ([$c.end, (.end // $c.end)] | min)};
+'
+
+# Prints the cached publish date (YYYY-MM-DD) of blog post $1, or nothing if
+# it isn't cached or has none. Never fetches.
+gr::blog_published() {
+  local file
+  file="$(gr::blog_file "$1")"
+  [[ -f "$file" ]] || return 0
+  jq -r '.published // empty' "$file"
+}
+
+# Parses a window spec '<id>=<start>..<end>' (either date may be empty =
+# default) or '<id>=-' (reset both) and prints "<id>\t<start>\t<end>" with
+# dates normalized via date -d. $2 = flag name, for error messages.
+gr::parse_link_window_spec() {
+  local spec="$1" flag="$2"
+  local id="${spec%%=*}" range="${spec#*=}" start="" end=""
+  if [[ "$spec" != *=* || -z "$id" ]] || [[ "$range" != "-" && "$range" != *..* ]]; then
+    echo "error: $flag must be '<id>=<start>..<end>' (either date may be empty) or '<id>=-': $spec" >&2
+    return 1
+  fi
+  if [[ "$range" != "-" ]]; then
+    local raw_start="${range%%..*}" raw_end="${range#*..}"
+    if [[ -n "$raw_start" ]]; then
+      start="$(date -d "$raw_start" +%Y-%m-%d 2>/dev/null)" || {
+        echo "error: could not parse start date in $flag: $spec" >&2
+        return 1
+      }
+    fi
+    if [[ -n "$raw_end" ]]; then
+      end="$(date -d "$raw_end" +%Y-%m-%d 2>/dev/null)" || {
+        echo "error: could not parse end date in $flag: $spec" >&2
+        return 1
+      }
+    fi
+    if [[ -n "$start" && -n "$end" && "$end" < "$start" ]]; then
+      echo "error: end before start in $flag: $spec" >&2
+      return 1
+    fi
+  fi
+  printf '%s\t%s\t%s\n' "$id" "$start" "$end"
+}
+
+# Checks explicit window dates $1/$2 (either may be empty) against the
+# challenge window $3..$4 -- a list's badge can't start before or end after
+# its challenge. $5 = the spec, for the error message.
+gr::check_link_window_bounds() {
+  local start="$1" end="$2" cstart="$3" cend="$4" spec="$5"
+  if [[ -n "$start" ]] && [[ "$start" < "$cstart" || "$start" > "$cend" ]]; then
+    echo "error: window start $start is outside the challenge window ($cstart to $cend): $spec" >&2
+    return 1
+  fi
+  if [[ -n "$end" ]] && [[ "$end" < "$cstart" || "$end" > "$cend" ]]; then
+    echo "error: window end $end is outside the challenge window ($cstart to $cend): $spec" >&2
+    return 1
+  fi
+}
+
+# Sets (or, for "", removes) the explicit start ($5) and end ($6) of the
+# link whose $3 (blog_id/collection_id) is $4 in list $2 (blogs/collections).
+gr::set_challenge_link_window() {
+  local id="$1" field="$2" key="$3" link_id="$4" start="$5" end="$6"
+  local file
+  file="$(gr::require_challenge_file "$id")" || return 1
+
+  local tmp_file
+  tmp_file="$(mktemp)"
+  trap 'rm -f "$tmp_file"; trap - RETURN' RETURN
+
+  # end_date, not end -- see gr::create_challenge.
+  jq -S --arg f "$field" --arg k "$key" --arg l "$link_id" --arg s "$start" --arg end_date "$end" '
+    .[$f] |= map(if .[$k] == $l then
+        (if $s == "" then del(.start) else .start = $s end)
+        | (if $end_date == "" then del(.end) else .end = $end_date end)
+      else . end)
+  ' "$file" > "$tmp_file" || return 1
+  mv "$tmp_file" "$file"
 }

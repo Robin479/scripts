@@ -144,7 +144,7 @@ commands:
   help: Manage the local cache of scraped goodreads.com book metadata
   commands:
   - name: fetch
-    help: "Fetch new books by id, or update already-cached ones (default without ids/--blog/--challenge/--all: the default challenge's books, as 'challenges get' picks it)"
+    help: "Fetch new books by id, or update already-cached ones (default without ids/--blog/--collection/--challenge/--all: the default challenge's books, as 'challenges get' picks it)"
     args:
     - name: book_id
       repeatable: true
@@ -155,7 +155,7 @@ commands:
       help: "Check every already-cached book, refreshing only stale ones (per their cache TTL) unless --update is given"
     - long: --update
       short: -U
-      help: "Force-refresh every explicitly given id (directly, via --blog, or via --challenge), or, combined with --all, every already-cached book -- bypassing the cache TTL entirely"
+      help: "Force-refresh every explicitly given id (directly, via --blog, --collection, or --challenge), or, combined with --all, every already-cached book -- bypassing the cache TTL entirely"
     - long: --blog
       short: -b
       arg: blog_id
@@ -166,9 +166,15 @@ commands:
     - long: --challenge
       arg: challenge_id
       repeatable: true
-      help: "Fetch every book referenced by any blog post linked to this challenge (see 'goodreads challenges get'); repeatable; a book in multiple linked posts (or challenges) is only fetched once"
+      help: "Fetch every book referenced by any blog post or collection linked to this challenge (see 'goodreads challenges get'); repeatable; a book in multiple linked lists (or challenges) is only fetched once"
       completions:
       - '$(ls "${GOODREADS_DATA:-$HOME/.goodreads}/challenges" 2>/dev/null | sed "s/\.json$//")'
+    - long: --collection
+      arg: collection_id
+      repeatable: true
+      help: "Fetch every book in this collection, including its referenced collections' (recursively); repeatable"
+      completions:
+      - '$(ls "${GOODREADS_DATA:-$HOME/.goodreads}/collections" 2>/dev/null | sed "s/\.json$//")'
     - long: --batch
       short: -B
       help: Suppress the self-updating status line (plain output, suitable for logs/pipes)
@@ -214,7 +220,7 @@ commands:
       short: -a
       help: Remove every cached book
 - name: challenges
-  help: Manually manage reading challenges (title, time window, badge-linked blog posts, book-count badges)
+  help: Manually manage reading challenges (title, time window, badge-linked blog posts and collections, book-count badges)
   commands:
   - name: create
     alias: new
@@ -250,6 +256,25 @@ commands:
       help: "Add one blog post, as '<id>' or '<id>:<title>'; repeatable, alternative to --blogs"
     - long: --no-blogs
       help: "Link no blog posts at all (overrides the default; superfluous, with a warning, alongside --blogs/--blog)"
+    - long: --collections
+      arg: collection_ids
+      help: "Comma-separated collections to link as badge lists, each '<id>' or '<id>:<title>' (default title: the collection's own; default: none). Each must exist; a collection's list includes its referenced collections' books, recursively"
+      completions:
+      - '$(ls "${GOODREADS_DATA:-$HOME/.goodreads}/collections" 2>/dev/null | sed "s/\.json$//")'
+    - long: --collection
+      arg: id:title
+      repeatable: true
+      help: "Link one collection, as '<id>' or '<id>:<title>'; repeatable, alternative to --collections"
+      completions:
+      - '$(ls "${GOODREADS_DATA:-$HOME/.goodreads}/collections" 2>/dev/null | sed "s/\.json$//")'
+    - long: --blog-window
+      arg: blog_id=start..end
+      repeatable: true
+      help: "Set the window in which a book must be finished to count toward this linked blog's badge, as '<blog_id>=<start>..<end>' (either date may be empty = default; '<blog_id>=-' resets both). Default: the post's publish date (the badge's reveal), else the challenge start, through the challenge end; never outside the challenge window. Repeatable"
+    - long: --collection-window
+      arg: collection_id=start..end
+      repeatable: true
+      help: "Set the window in which a book must be finished to count toward this linked collection's badge, as '<collection_id>=<start>..<end>' (either date may be empty = default; '<collection_id>=-' resets both). Default: the challenge start through the challenge end; never outside the challenge window. Repeatable"
     - long: --no-goals
       help: Shorthand for --no-badges --no-blogs together
   - name: list
@@ -268,7 +293,7 @@ commands:
     completions:
     - '$(ls "${GOODREADS_DATA:-$HOME/.goodreads}/challenges" 2>/dev/null | sed "s/\.json$//")'
   - name: edit
-    help: "Change a challenge's title, time window, badge-linked blog posts, and/or book-count badges"
+    help: "Change a challenge's title, time window, badge-linked blog posts and collections, and/or book-count badges"
     args:
     - name: challenge_id
       required: true
@@ -299,6 +324,31 @@ commands:
       arg: blog_id
       repeatable: true
       help: Remove a badge-linked blog post; repeatable
+    - long: --collections
+      arg: collection_ids
+      help: "Replace all badge-linked collections with this comma-separated list, each '<id>' or '<id>:<title>' (default title: the current one, else the collection's own; pass an empty string to remove all). Each must exist. Can't be combined with --add-collection/--remove-collection"
+      completions:
+      - '$(ls "${GOODREADS_DATA:-$HOME/.goodreads}/collections" 2>/dev/null | sed "s/\.json$//")'
+    - long: --add-collection
+      arg: collection_id:name
+      repeatable: true
+      help: "Add (or rename) a badge-linked collection, as '<collection_id>' or '<collection_id>:<name>' (default name: the current one, else the collection's own title; it must exist); repeatable"
+      completions:
+      - '$(ls "${GOODREADS_DATA:-$HOME/.goodreads}/collections" 2>/dev/null | sed "s/\.json$//")'
+    - long: --remove-collection
+      arg: collection_id
+      repeatable: true
+      help: Remove a badge-linked collection; repeatable
+      completions:
+      - '$(ls "${GOODREADS_DATA:-$HOME/.goodreads}/collections" 2>/dev/null | sed "s/\.json$//")'
+    - long: --blog-window
+      arg: blog_id=start..end
+      repeatable: true
+      help: "Set the window in which a book must be finished to count toward this linked blog's badge, as '<blog_id>=<start>..<end>' (either date may be empty = default; '<blog_id>=-' resets both). Default: the post's publish date (the badge's reveal), else the challenge start, through the challenge end; never outside the challenge window. Repeatable"
+    - long: --collection-window
+      arg: collection_id=start..end
+      repeatable: true
+      help: "Set the window in which a book must be finished to count toward this linked collection's badge, as '<collection_id>=<start>..<end>' (either date may be empty = default; '<collection_id>=-' resets both). Default: the challenge start through the challenge end; never outside the challenge window. Repeatable"
     - long: --add-badge
       arg: count:name
       repeatable: true
@@ -321,7 +371,7 @@ commands:
       short: -a
       help: Remove every challenge
 - name: solve
-  help: "Find the fewest (or cheapest) books to read so every list has one of them -- by default a challenge's blog posts"
+  help: "Find the fewest (or cheapest) books to read so every list has one of them -- by default a challenge's blog posts and collections"
   args:
   - name: challenge_id
     help: "Shorthand for --challenge <challenge_id>"
@@ -330,7 +380,7 @@ commands:
     short: -c
     arg: challenge_id
     repeatable: true
-    help: "Use this challenge's blog posts as lists (default without --challenge/--blog: the next one to end, else the latest); repeatable, all challenges' lists form one problem"
+    help: "Use this challenge's blog posts and collections as lists (default without --challenge/--blog/--collection: the next one to end, else the latest); repeatable, all challenges' lists form one problem"
     completions:
     - '$(ls "${GOODREADS_DATA:-$HOME/.goodreads}/challenges" 2>/dev/null | sed "s/\.json$//")'
   - long: --blog
@@ -340,6 +390,12 @@ commands:
     help: Add this blog post's books as a list (without any challenge, only these lists are used); repeatable
     completions:
     - '$(ls "${GOODREADS_DATA:-$HOME/.goodreads}/blogs" 2>/dev/null | sed "s/\.json$//")'
+  - long: --collection
+    arg: collection_id
+    repeatable: true
+    help: "Add this collection's books (including its referenced collections', recursively) as a list (without any challenge, only these lists are used); repeatable"
+    completions:
+    - '$(ls "${GOODREADS_DATA:-$HOME/.goodreads}/collections" 2>/dev/null | sed "s/\.json$//")'
   - long: --read
     arg: collection_id
     help: "Collection of books read, dated (default: 'read', if it exists). Read during the challenge: done, its lists are covered. Read before: gets --reread-pref"
@@ -396,7 +452,7 @@ commands:
   completions:
   - '$(ls "${GOODREADS_DATA:-$HOME/.goodreads}/challenges" 2>/dev/null | sed "s/\.json$//")'
 - name: collections
-  help: Manage local collections of books (e.g. books read, solver preferences)
+  help: "Manage local collections of books (e.g. books read, solver preferences, challenge lists); a collection may also reference other collections, whose books it then includes"
   commands:
   - name: list
     alias: ls
@@ -422,6 +478,14 @@ commands:
     - long: --pref
       arg: p
       help: "Solver preference for the given books, from -1 (must not) through 0 (neutral) to 1 (must)"
+    - long: --url
+      arg: url
+      help: "Web page the collection mirrors (shown by 'get', and by 'solve' as the link of a pick that may be any book on the list)"
+    - long: --collections
+      arg: collection_ids
+      help: "Comma-separated collections to reference: their books (recursively) count as part of this collection's list wherever it's used as one (challenges, solve --collection, books fetch --collection); each must exist"
+      completions:
+      - '$(ls "${GOODREADS_DATA:-$HOME/.goodreads}/collections" 2>/dev/null | sed "s/\.json$//")'
   - name: get
     help: Show one collection's books
     args:
@@ -444,6 +508,9 @@ commands:
     - long: --title
       arg: title
       help: New title (an empty string removes it)
+    - long: --url
+      arg: url
+      help: New web page the collection mirrors (an empty string removes it)
     - long: --books
       arg: book_refs
       help: "Replace all books with this comma-separated list, each a book id or goodreads book URL (pass an empty string to remove all). Books already in the collection keep their date and preference unless --date/--pref is given. Can't be combined with --add-book/--remove-book"
@@ -461,6 +528,23 @@ commands:
     - long: --pref
       arg: p
       help: "Set this solver preference (-1..1) on every book given via --books/--add-book; '-' removes it"
+    - long: --collections
+      arg: collection_ids
+      help: "Replace all referenced collections with this comma-separated list (pass an empty string to remove all); each must exist. Can't be combined with --add-collection/--remove-collection"
+      completions:
+      - '$(ls "${GOODREADS_DATA:-$HOME/.goodreads}/collections" 2>/dev/null | sed "s/\.json$//")'
+    - long: --add-collection
+      arg: collection_ids
+      repeatable: true
+      help: "Reference these collections, comma-separated (each must exist); their books, recursively, count as part of this collection's list. Reference cycles are allowed and harmless; repeatable"
+      completions:
+      - '$(ls "${GOODREADS_DATA:-$HOME/.goodreads}/collections" 2>/dev/null | sed "s/\.json$//")'
+    - long: --remove-collection
+      arg: collection_ids
+      repeatable: true
+      help: "Stop referencing these collections, comma-separated; repeatable"
+      completions:
+      - '$(ls "${GOODREADS_DATA:-$HOME/.goodreads}/collections" 2>/dev/null | sed "s/\.json$//")'
     completions:
     - '$(ls "${GOODREADS_DATA:-$HOME/.goodreads}/collections" 2>/dev/null | sed "s/\.json$//")'
   - name: remove

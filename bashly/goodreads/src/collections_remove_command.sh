@@ -23,6 +23,11 @@ remove_one() {
   fi
   rm -f "$file"
   echo "$id -> removed"
+  # Referrers keep a dangling reference (skipped with a warning when resolved).
+  local referrers
+  referrers="$(gr::collection_referrers "$id" | paste -sd, - | sed 's/,/, /g')"
+  [[ -n "$referrers" ]] && echo "warning: $id is still referenced by $referrers" >&2
+  return 0
 }
 
 if [[ -n "$all" ]]; then

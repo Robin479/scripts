@@ -13,11 +13,13 @@ alternatives="${args[--alternatives]:-}"
 json="${args[--json]:-}"
 
 blog_specs=()
+collection_specs=()
 challenge_ids=()
 prefs_ids=()
 pref_specs=()
 # bashly joins repeated values %q-escaped; eval re-splits them.
 [[ -n "${args[--blog]:-}" ]] && eval "blog_specs=(${args[--blog]})"
+[[ -n "${args[--collection]:-}" ]] && eval "collection_specs=(${args[--collection]})"
 [[ -n "${args[--challenge]:-}" ]] && eval "challenge_ids=(${args[--challenge]})"
 # The positional challenge id is shorthand for --challenge.
 [[ -n "${args[challenge_id]:-}" ]] && challenge_ids=("${args[challenge_id]}" "${challenge_ids[@]}")
@@ -106,49 +108,71 @@ for spec in "${pref_specs[@]}"; do
   explicit_prefs="$(jq -c --arg b "$book_id" --argjson p "${p#+}" '.[$b] = $p' <<< "$explicit_prefs")"
 done
 
-# Lists: every challenge's blog posts (default challenge only without
-# --challenge/--blog), plus any --blog; a shared post is one list.
-if [[ "${#challenge_ids[@]}" -eq 0 && "${#blog_specs[@]}" -eq 0 ]]; then
+# Lists: every challenge's blog posts and collections (default challenge only
+# without --challenge/--blog/--collection), plus any --blog/--collection; a
+# post or collection shared by several challenges is one list. Entries are
+# keyed by kind + id, so a collection named like a blog id stays separate.
+if [[ "${#challenge_ids[@]}" -eq 0 && "${#blog_specs[@]}" -eq 0 && "${#collection_specs[@]}" -eq 0 ]]; then
   default_id="$(gr::default_challenge_id "$(date +%Y-%m-%d)")" || {
-    echo "error: no challenges yet. Give --blog <blog_id>, or run 'goodreads challenges create'." >&2
+    echo "error: no challenges yet. Give --blog <blog_id> or --collection <collection_id>, or run 'goodreads challenges create'." >&2
     exit 1
   }
   challenge_ids=("$default_id")
 fi
 
 challenges='[]'
-blog_entries='[]'
+list_entries='[]'
 for cid in "${challenge_ids[@]}"; do
   jq -e --arg c "$cid" 'any(.[]; .challenge_id == $c)' <<< "$challenges" > /dev/null && continue
   challenge_file="$(gr::require_challenge_file "$cid")" || exit 1
   # `end` is a jq keyword: no {end} shorthand (see gr::create_challenge).
   challenges="$(jq -c --slurpfile c "$challenge_file" '. + [$c[0] | {challenge_id, title, start, end: .end, max_badge: ([.count_badges[]?.count] | max), badge: (.count_badges // [] | max_by(.count) // null)}]' <<< "$challenges")"
-  blog_entries="$(jq -c --slurpfile c "$challenge_file" '
-    reduce ($c[0] | .challenge_id as $cid | .blogs[]? | {id: .blog_id, name, challenges: [$cid]}) as $b (.;
-      if any(.[]; .id == $b.id) then map(if .id == $b.id then .challenges += $b.challenges | .name //= $b.name else . end) else . + [$b] end)
-  ' <<< "$blog_entries")"
-  if [[ "$(jq -r --arg c "$cid" '[.[] | select(.challenges | index($c))] | length' <<< "$blog_entries")" -eq 0 ]]; then
-    echo "warning: challenge $cid has no linked blog posts" >&2
+  list_entries="$(jq -c --slurpfile c "$challenge_file" '
+    reduce ($c[0] | .challenge_id as $cid | {challenge_id: $cid, start, end: .end} as $ch
+      | def link: {challenges: [$cid], windows: [{link: {start, end: .end}, challenge: $ch}]};
+      ((.blogs // [])[] | {kind: "blog", id: .blog_id, name} + link),
+        ((.collections // [])[] | {kind: "collection", id: .collection_id, name} + link)) as $b (.;
+      if any(.[]; .kind == $b.kind and .id == $b.id) then map(if .kind == $b.kind and .id == $b.id then .challenges += $b.challenges | .windows += $b.windows | .name //= $b.name else . end) else . + [$b] end)
+  ' <<< "$list_entries")"
+  if [[ "$(jq -r --arg c "$cid" '[.[] | select(.challenges | index($c))] | length' <<< "$list_entries")" -eq 0 ]]; then
+    echo "warning: challenge $cid has no linked blog posts or collections" >&2
   fi
 done
 for bid in "${blog_specs[@]}"; do
-  blog_entries="$(jq -c --arg id "$bid" 'if any(.[]; .id == $id) then . else . + [{id: $id, name: null, challenges: []}] end' <<< "$blog_entries")"
+  list_entries="$(jq -c --arg id "$bid" 'if any(.[]; .kind == "blog" and .id == $id) then . else . + [{kind: "blog", id: $id, name: null, challenges: [], windows: []}] end' <<< "$list_entries")"
 done
-if [[ "$(jq 'length' <<< "$blog_entries")" -eq 0 ]]; then
+for colid in "${collection_specs[@]}"; do
+  list_entries="$(jq -c --arg id "$colid" 'if any(.[]; .kind == "collection" and .id == $id) then . else . + [{kind: "collection", id: $id, name: null, challenges: [], windows: []}] end' <<< "$list_entries")"
+done
+if [[ "$(jq 'length' <<< "$list_entries")" -eq 0 ]]; then
   echo "error: no lists to solve for" >&2
   exit 1
 fi
 
 lists='[]'
+# Each list's effective window per challenge (see GR_CHALLENGE_LINK_WINDOW_JQ_DEF):
+# a book read within one of them covers it. Challenge-less lists have none.
+# shellcheck disable=SC2016 # jq syntax, must not expand
+windows_jq="$GR_CHALLENGE_LINK_WINDOW_JQ_DEF"'[$w[] | .challenge as $c | (.link | link_window($c; $published)) + {challenge_id: $c.challenge_id}]'
 # \x1f, not a tab: IFS whitespace would collapse an empty name field.
-while IFS=$'\x1f' read -r bid bname bchallenges; do
-  blog="$(gr::blog_json "$bid")" || {
-    echo "error: could not fetch blog post $bid" >&2
-    exit 1
-  }
-  entry="$(jq -c --arg name "$bname" --argjson ch "$bchallenges" '{id: .blog_id, name: (if $name != "" then $name else .title end), url: "https://www.goodreads.com/blog/show/\(.blog_id)", challenges: $ch, books: ([.book_sections[]?.books[]?.book_id] | unique)}' <<< "$blog")"
+while IFS=$'\x1f' read -r lkind lid lname lchallenges lwindows; do
+  if [[ "$lkind" == blog ]]; then
+    blog="$(gr::blog_json "$lid")" || {
+      echo "error: could not fetch blog post $lid" >&2
+      exit 1
+    }
+    windows="$(jq -c -n --argjson w "$lwindows" --argjson published "$(jq -c '.published // null' <<< "$blog")" "$windows_jq")"
+    entry="$(jq -c --arg name "$lname" --argjson ch "$lchallenges" --argjson windows "$windows" '{id: .blog_id, name: (if $name != "" then $name else .title end), url: "https://www.goodreads.com/blog/show/\(.blog_id)", challenges: $ch, windows: $windows, books: ([.book_sections[]?.books[]?.book_id] | unique)}' <<< "$blog")"
+  else
+    collection_file="$(gr::require_collection_file "$lid")" || exit 1
+    # Includes referenced collections' books, recursively (cycle-safe).
+    collection_books="$(gr::collection_book_ids "$lid" | jq -R . | jq -s -c .)"
+    [[ "$collection_books" == "[]" ]] && echo "warning: collection $lid has no books" >&2
+    windows="$(jq -c -n --argjson w "$lwindows" --argjson published null "$windows_jq")"
+    entry="$(jq -c --arg name "$lname" --argjson ch "$lchallenges" --argjson books "$collection_books" --argjson windows "$windows" '{id: .collection_id, name: (if $name != "" then $name else (.title // .collection_id) end), url: .url, challenges: $ch, windows: $windows, books: $books}' "$collection_file")"
+  fi
   lists="$(jq -c --argjson e "$entry" '. + [$e]' <<< "$lists")"
-done < <(jq -r '.[] | [.id, (.name // ""), (.challenges | tojson)] | join("\u001f")' <<< "$blog_entries")
+done < <(jq -r '.[] | [.kind, .id, (.name // ""), (.challenges | tojson), (.windows | tojson)] | join("\u001f")' <<< "$list_entries")
 
 # Read books and preferences, from collections (defaults only if they exist).
 read='[]'
@@ -183,8 +207,10 @@ list_ids_count="$(jq '[.[].books[]] | unique | length' <<< "$lists")"
 meta="$(gr::solve_book_meta "${all_ids[@]}")"
 missing="$({ echo "$lists"; echo "$meta"; } | jq -s '.[1] as $meta | [.[0][].books[]] | unique | map(select($meta[.] == null)) | length')"
 if [[ "$missing" -gt 0 ]]; then
-  fetch_hint="goodreads books fetch --challenge <id>"
-  [[ "${#challenge_ids[@]}" -gt 0 ]] && fetch_hint="goodreads books fetch$(printf ' --challenge %s' "${challenge_ids[@]}")"
+  fetch_hint="goodreads books fetch"
+  [[ "${#challenge_ids[@]}" -gt 0 ]] && fetch_hint+="$(printf ' --challenge %s' "${challenge_ids[@]}")"
+  [[ "${#blog_specs[@]}" -gt 0 ]] && fetch_hint+="$(printf ' --blog %s' "${blog_specs[@]}")"
+  [[ "${#collection_specs[@]}" -gt 0 ]] && fetch_hint+="$(printf ' --collection %s' "${collection_specs[@]}")"
   echo "warning: $missing of $list_ids_count listed books aren't cached -- their editions can't be merged into works, and their page counts are unknown. Run '$fetch_hint' first." >&2
 fi
 

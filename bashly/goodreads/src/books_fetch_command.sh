@@ -5,8 +5,10 @@ update_flag="${args[--update]:-}"
 book_ids="${args[book_id]:-}"
 blog_ids="${args[--blog]:-}"
 challenge_ids=()
+collection_ids=()
 # bashly joins repeated values %q-escaped; eval re-splits them.
 [[ -n "${args[--challenge]:-}" ]] && eval "challenge_ids=(${args[--challenge]})"
+[[ -n "${args[--collection]:-}" ]] && eval "collection_ids=(${args[--collection]})"
 # Plain if: $(...) would break gr::fetch_quiet's tty check, `&&` trips set -e.
 quiet=""
 if gr::fetch_quiet "${args[--batch]:-}"; then
@@ -16,15 +18,15 @@ fi
 # Resolve curl before gr::run_fetch's per-item subshells (memoization wouldn't survive them).
 gr::offline || gr::init_curl_cmd || exit 1
 
-if [[ -n "$all" && ( -n "$book_ids" || -n "$blog_ids" || "${#challenge_ids[@]}" -gt 0 ) ]]; then
-  echo "error: --all and specific book ids (directly, via --blog, or via --challenge) are mutually exclusive" >&2
+if [[ -n "$all" && ( -n "$book_ids" || -n "$blog_ids" || "${#challenge_ids[@]}" -gt 0 || "${#collection_ids[@]}" -gt 0 ) ]]; then
+  echo "error: --all and specific book ids (directly, via --blog, --collection, or --challenge) are mutually exclusive" >&2
   exit 1
 fi
 
 # Nothing to fetch given: the default challenge, as 'challenges get' picks it.
-if [[ -z "$all" && -z "$book_ids" && -z "$blog_ids" && "${#challenge_ids[@]}" -eq 0 ]]; then
+if [[ -z "$all" && -z "$book_ids" && -z "$blog_ids" && "${#challenge_ids[@]}" -eq 0 && "${#collection_ids[@]}" -eq 0 ]]; then
   default_id="$(gr::default_challenge_id "$(date +%Y-%m-%d)")" || {
-    echo "error: no challenges yet. Give one or more book ids, --blog <blog_id>, or --all, or run 'goodreads challenges create'." >&2
+    echo "error: no challenges yet. Give one or more book ids, --blog <blog_id>, --collection <collection_id>, or --all, or run 'goodreads challenges create'." >&2
     exit 1
   }
   challenge_ids=("$default_id")
@@ -34,10 +36,12 @@ if [[ "${#challenge_ids[@]}" -gt 0 ]]; then
   for challenge_id in "${challenge_ids[@]}"; do
     challenge_file="$(gr::require_challenge_file "$challenge_id")" || exit 1
     challenge_blog_ids="$(jq -r '.blogs[]?.blog_id' "$challenge_file")"
-    if [[ -z "$challenge_blog_ids" ]]; then
-      echo "note: challenge $challenge_id has no linked blog posts" >&2
+    mapfile -t challenge_collection_ids < <(jq -r '(.collections // [])[].collection_id' "$challenge_file")
+    if [[ -z "$challenge_blog_ids" && "${#challenge_collection_ids[@]}" -eq 0 ]]; then
+      echo "note: challenge $challenge_id has no linked blog posts or collections" >&2
     fi
     blog_ids="${blog_ids} ${challenge_blog_ids}"
+    collection_ids+=("${challenge_collection_ids[@]}")
   done
   # Dedup: a post may come via --blog and/or several --challenge.
   blog_ids="$(tr -s ' ' '\n' <<< "$blog_ids" | grep -v '^$' | sort -n -u | tr '\n' ' ')"
@@ -59,6 +63,17 @@ if [[ -n "$blog_ids" ]]; then
 
   # Dedup: books repeat across posts and may overlap explicit ids.
   book_ids="$(tr -s ' ' '\n' <<< "$book_ids" | grep -v '^$' | sort -n -u | tr '\n' ' ')"
+fi
+
+if [[ "${#collection_ids[@]}" -gt 0 ]]; then
+  for collection_id in "${collection_ids[@]}"; do
+    gr::require_collection_file "$collection_id" > /dev/null || exit 1
+  done
+  # Resolves references recursively; each book once.
+  collection_book_ids="$(gr::collection_book_ids "${collection_ids[@]}")"
+  [[ -z "$collection_book_ids" ]] && echo "note: the given collection(s) contain no books" >&2
+  # shellcheck disable=SC2086 # intentional word-splitting of the id lists
+  book_ids="$(printf '%s\n' $book_ids $collection_book_ids | grep -v '^$' | sort -n -u | tr '\n' ' ')"
 fi
 
 if [[ -n "$all" ]]; then

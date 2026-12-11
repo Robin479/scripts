@@ -2,7 +2,7 @@
 challenge_dir="$(gr::challenge_dir)"
 
 if [[ ! -d "$challenge_dir" ]] || [[ -z "$(ls -A "$challenge_dir" 2>/dev/null)" ]]; then
-  echo "No challenges yet. Run 'goodreads challenges create --title <title> --start <date> --end <date>' to add one."
+  echo "No challenges yet. Run 'goodreads challenges create' to add one."
   exit 0
 fi
 
@@ -23,11 +23,12 @@ lines="$(cat "${files[@]}" | jq -s -r --arg today "$today" "$GR_CHALLENGE_STATUS
       .end,
       challenge_status($today),
       ((.blogs // []) | length | tostring),
+      ((.collections // []) | length | tostring),
       ((.count_badges // []) | length | tostring)
     ] | @tsv
 ')"
 
 {
-  printf 'id\ttitle\tstart\tend\tstatus\tblogs\tbadges\n'
+  printf 'id\ttitle\tstart\tend\tstatus\tblogs\tcollections\tbadges\n'
   echo "$lines"
-} | column -t -s $'\t' -R 1,6,7
+} | column -t -s $'\t' -R 1,6,7,8
