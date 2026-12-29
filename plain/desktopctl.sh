@@ -132,8 +132,8 @@ is_maximized() {
 # happens to be current when it runs.
 # Sets DG_W, DG_H, VP_X and VP_Y for the current viewport.
 read_desktop_geometry() {
-    local desktop marker dg_label dg vp_label vp
-    read -r desktop marker dg_label dg vp_label vp _ < <(wmctrl -d | awk '$2 == "*"')
+    local dg vp
+    read -r _ _ _ dg _ vp _ < <(wmctrl -d | awk '$2 == "*"')
 
     DG_W="${dg%x*}"
     DG_H="${dg#*x}"
@@ -206,8 +206,7 @@ ensure_viewport() {
 
     wmctrl -o "${target_x},${target_y}"
 
-    local attempt
-    for attempt in $(seq 1 20); do
+    for _ in $(seq 1 20); do
         read_desktop_geometry
         [ "${VP_X}" = "${target_x}" ] && [ "${VP_Y}" = "${target_y}" ] && return 0
         sleep 0.5
@@ -243,8 +242,8 @@ restore_window() {
 # Waits for a window to no longer report itself as maximized, so the
 # move/resize that follows isn't clamped against stale maximized geometry.
 wait_for_not_maximized() {
-    local id="${1}" attempt state
-    for attempt in $(seq 1 20); do
+    local id="${1}" state
+    for _ in $(seq 1 20); do
         state="$(xprop -id "${id}" _NET_WM_STATE 2>/dev/null)"
         case "${state}" in
             *_NET_WM_STATE_MAXIMIZED_VERT* | *_NET_WM_STATE_MAXIMIZED_HORZ*) ;;
@@ -301,8 +300,8 @@ wait_for_old_compiz_to_exit() {
 }
 
 wait_for_pid_exit() {
-    local pid="${1}" attempt
-    for attempt in $(seq 1 20); do
+    local pid="${1}"
+    for _ in $(seq 1 20); do
         kill -0 "${pid}" 2>/dev/null || return 0
         sleep 0.5
     done
@@ -311,8 +310,7 @@ wait_for_pid_exit() {
 }
 
 wait_for_window_manager() {
-    local attempt
-    for attempt in $(seq 1 20); do
+    for _ in $(seq 1 20); do
         wmctrl -m >/dev/null 2>&1 && return 0
         sleep 0.5
     done
@@ -326,13 +324,12 @@ wait_for_window_manager() {
 # it's done means coordinates get wrapped into a still-too-small canvas and
 # every window lands on the first viewport.
 wait_for_viewport_grid() {
-    local marker vp_field dg_label saved_dg required_w required_h
-    read -r marker vp_field dg_label saved_dg < "${STATE_FILE}"
+    local saved_dg required_w required_h
+    read -r _ _ _ saved_dg < "${STATE_FILE}"
     required_w="${saved_dg%x*}"
     required_h="${saved_dg#*x}"
 
-    local attempt
-    for attempt in $(seq 1 20); do
+    for _ in $(seq 1 20); do
         read_desktop_geometry
         [ "${required_w}" -le "${DG_W}" ] && [ "${required_h}" -le "${DG_H}" ] && return 0
         sleep 0.5

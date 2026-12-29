@@ -20,7 +20,6 @@ boxctl::install_xidel_installed_version() {
 # $1: non-empty to look up the latest development snapshot instead of the
 # latest stable release. Sets AVAILABLE_VERSION, DOWNLOAD_URL and FILENAME.
 boxctl::install_xidel_available_version() {
-  # shellcheck disable=SC2034 # false positive: read in the [[ ]] tests below
   local dev="$1" release_kind
   if [[ -n "${dev}" ]]; then
     release_kind="development"

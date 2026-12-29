@@ -61,7 +61,11 @@ is currently active. Override per call if neither fits.
 `shellcheck`), following the same tool-variable convention as `CC`/`AR` in
 GNU Make's own implicit rules -- override per call if you'd rather use a
 dockerized shellcheck or a different binary, e.g.
-`make SHELLCHECK='docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck' lint`.
+`make SHELLCHECK='docker run --rm -v "$$PWD:/mnt" -w /mnt koalaman/shellcheck:stable' lint`
+(`$$` because make expands the value). Use the `:stable` tag, not `:latest`:
+the latter is a development build, and as of 2026-12-29 (0.12.0-2-gd414421) it
+reports dozens of false SC2034 "appears unused" warnings for variables only
+read via `[[ -n "$x" ]]`/`[[ -z "$x" ]]`.
 
 ## Layout
 

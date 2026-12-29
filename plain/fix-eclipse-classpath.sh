@@ -63,6 +63,7 @@ validate_classpath_file() {
 print_clean_classpath() {
 	local filename="${1}"
 
+	# shellcheck disable=SC2016 # the $variables below are XQuery's, not the shell's
 	xidel --silent "file://${filename}" \
 		--input-format xml \
 		--xquery '
