@@ -99,7 +99,8 @@ boxctl::install_calibre_install() {
 
   local tmp_dir
   tmp_dir="$(mktemp -d)"
-  trap 'rm -rf "${tmp_dir}"' EXIT
+  # shellcheck disable=SC2064 # expand now: the local is out of scope by the time the EXIT trap runs
+  trap "rm -rf ${tmp_dir@Q}" EXIT
 
   local archive_path="${tmp_dir}/${FILENAME}"
   curl -fL --progress-bar -o "${archive_path}" "${DOWNLOAD_URL}"

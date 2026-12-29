@@ -2,6 +2,7 @@
 # shellcheck disable=SC2154 # args is bashly's global associative array
 update="${args[--update]:-}"
 version="${args[--version]:-}"
+# shellcheck disable=SC2034 # false positive: read in the [[ ]] test further down
 explicit_version="$version"
 
 # --update is shorthand for --version=latest; declaring them as conflicting

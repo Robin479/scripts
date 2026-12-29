@@ -20,6 +20,7 @@ boxctl::install_xidel_installed_version() {
 # $1: non-empty to look up the latest development snapshot instead of the
 # latest stable release. Sets AVAILABLE_VERSION, DOWNLOAD_URL and FILENAME.
 boxctl::install_xidel_available_version() {
+  # shellcheck disable=SC2034 # false positive: read in the [[ ]] tests below
   local dev="$1" release_kind
   if [[ -n "${dev}" ]]; then
     release_kind="development"
@@ -88,7 +89,8 @@ boxctl::install_xidel_install() {
 
   local tmp_dir
   tmp_dir="$(mktemp -d)"
-  trap 'rm -rf "${tmp_dir}"' EXIT
+  # shellcheck disable=SC2064 # expand now: the local is out of scope by the time the EXIT trap runs
+  trap "rm -rf ${tmp_dir@Q}" EXIT
   # apt-get drops privileges to the _apt user while installing a local file,
   # so it needs to be able to traverse into the temp dir and read the file.
   chmod 755 "${tmp_dir}"

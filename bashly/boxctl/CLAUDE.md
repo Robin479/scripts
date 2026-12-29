@@ -31,7 +31,8 @@ exactly four functions, named `boxctl::install_<tool>_*`:
 - `_installed_version` — sets `INSTALLED_VERSION` (empty string, not
   unset, if the tool isn't installed). Best-effort: xidel reads
   `dpkg-query`; calibre (not dpkg-managed) scans `/opt/calibre-*` and takes
-  the highest via `sort -V`.
+  the highest via `sort -V`; jq asks `/usr/local/bin/jq --version`, ignoring
+  any other jq on `$PATH` (distro package, snap).
 - `_available_version` — sets `AVAILABLE_VERSION` plus whatever `_install`
   will need (`DOWNLOAD_URL`/`FILENAME`/etc). **Must not require root**, and
   should avoid a full download if at all possible — xidel used to download
