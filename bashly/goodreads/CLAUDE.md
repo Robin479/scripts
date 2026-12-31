@@ -534,6 +534,14 @@ is plain `send_completions`. General recipe: `~/.claude/rules/bashly.md`.
 A short form still completes once typed far enough that the long form no
 longer matches (`blogs rm` → only `rm`).
 
+### Tab completion: default commands leak into their group
+
+bashly merges a `default: force` command's command-level `completions:` into
+its group's candidates, so `books <TAB>`/`blogs <TAB>` offered every cached id
+next to the subcommands (user: "very annoying"). `books list`/`blogs list`
+therefore only offer ids if `COMP_WORDS` contains `list` or `ls`. Any
+command-level `completions:` on a default command needs the same guard.
+
 ## `auth` commands (implemented)
 
 `auth import <cookie_file>`, `auth status [account]`, `auth list`, `auth

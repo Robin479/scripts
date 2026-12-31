@@ -97,7 +97,8 @@ commands:
       help: "Show n posts instead of 15 (not with --all, or both --since+--until)"
     # On the command, since args can't have completions:. Ignores --data-path.
     completions:
-    - '$(ls "${GOODREADS_DATA:-$HOME/.goodreads}/blogs" 2>/dev/null | sed "s/\.json$//")'
+    # Only after list/ls: bashly merges a default command's candidates into its group's.
+    - '$([[ " ${COMP_WORDS[*]} " == *" list "* || " ${COMP_WORDS[*]} " == *" ls "* ]] && ls "${GOODREADS_DATA:-$HOME/.goodreads}/blogs" 2>/dev/null | sed "s/\.json$//")'
   - name: get
     help: Print one blog post's books, prettily (fetches it first if not cached yet)
     args:
@@ -192,7 +193,8 @@ commands:
       arg: n
       help: Show at most n books (unlimited by default)
     completions:
-    - '$(ls "${GOODREADS_DATA:-$HOME/.goodreads}/books" 2>/dev/null | sed "s/\.json$//")'
+    # Only after list/ls: bashly merges a default command's candidates into its group's.
+    - '$([[ " ${COMP_WORDS[*]} " == *" list "* || " ${COMP_WORDS[*]} " == *" ls "* ]] && ls "${GOODREADS_DATA:-$HOME/.goodreads}/books" 2>/dev/null | sed "s/\.json$//")'
   - name: get
     help: Print one book's details (fetches or refreshes it first if needed)
     args:
