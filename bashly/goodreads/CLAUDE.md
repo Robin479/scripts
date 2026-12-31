@@ -15,7 +15,7 @@ reading progress.
 
 Status: implemented, each with a CLI surface — `auth` (login-session
 management), `books` (book metadata cache: schema.org JSON-LD + our own
-fields; `fetch`/`list`/`get`/`remove`), `blogs` (blog post cache;
+fields; `fetch`/`list`/`get`/`search`/`remove`), `blogs` (blog post cache;
 `fetch`/`list`/`get`/`remove`/`challenge`), `challenges` (manually curated;
 `create`/`list`/`get`/`edit`/`remove`, plus `challenges blogs`/`badges
 add`/`remove`), `collections` (local, hand-curated book lists: books read,
@@ -1070,6 +1070,18 @@ History: see DESIGN-HISTORY.md › Fetch status line.
   bare id) and uses `www.`.
 - `description` last, after a blank line, as `Description: <text>` (same
   label style as `URL:`/`Genres:`/`ISBN:`).
+
+### `books search`
+
+`books search <query...> [--json|-J]` finds book ids on goodreads.com (user
+idea: recording a read book that's on no challenge list needed a lookup on
+the website). `gr::search_books` queries the search box's autocomplete,
+`/book/auto_complete?format=json&q=...`, which needs no login and matches
+titles, authors and ISBNs. It always returns at most 5 matches
+(`GR_SEARCH_MAX_RESULTS`), ignoring `limit`/`page`; the table says so when
+the cap is hit. The full `/search` page answered plain curl with a WAF
+challenge (HTTP 202), hence not used. Results aren't cached. Several words
+need no quotes; no match is not an error.
 
 ### `books remove`
 
@@ -2283,9 +2295,6 @@ all the solver needs.
 
 ## TODO
 
-- **Search books by title to find their id** (user idea, near future):
-  recording a read book that's on no challenge list means looking up its id
-  or URL on the website first, which is cumbersome.
 - **`--add-*` flags of `edit` commands shouldn't behave like an upsert**
   (user decision). Today they also update an existing entry:
   `collections edit --add-book` (re)sets an existing book's date/pref,

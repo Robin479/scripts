@@ -542,6 +542,7 @@ goodreads_books_usage() {
   printf "  %s   Fetch new books by id, or update already-cached ones (default without ids/--blog/--collection/--challenge/--all: the default challenge's books, as 'challenges get' picks it)\n" "fetch "
   printf "  %s   List cached books, sorted by title (default)\n" "list  "
   printf "  %s   Print one book's details (fetches or refreshes it first if needed)\n" "get   "
+  printf "  %s   Search goodreads.com by title, author and/or ISBN, e.g. to find a book's id (shows the best 5 matches)\n" "search"
   printf "  %s   Remove one or more books from the local cache\n" "remove"
   echo
 
@@ -693,6 +694,48 @@ goodreads_books_get_usage() {
     # :argument.usage
     printf "  %s\n" "BOOK_ID"
     printf "    Book id\n"
+    echo
+
+  fi
+}
+
+# :command.usage
+goodreads_books_search_usage() {
+  printf "goodreads books search - Search goodreads.com by title, author and/or ISBN, e.g. to find a book's id (shows the best 5 matches)\n\n"
+
+  printf "%s\n" "Usage:"
+  printf "  goodreads books search QUERY... [OPTIONS]\n"
+  printf "  goodreads books search --help | -h\n"
+  echo
+
+  # :command.long_usage
+  if [[ -n "$long_usage" ]]; then
+    # :command.usage_options
+    printf "%s\n" "Options:"
+
+    # :command.usage_flags
+    # :flag.usage
+    printf "  %s\n" "--json, -J"
+    printf "    Print the matches as JSON instead of a table\n"
+    echo
+
+    # :command.usage_fixed_flags
+    printf "  %s\n" "--help, -h"
+    printf "    Show this help\n"
+    echo
+
+    # :command.usage_args
+    printf "%s\n" "Arguments:"
+
+    # :argument.usage
+    printf "  %s\n" "QUERY..."
+    printf "    Words to search for (no quotes needed)\n"
+    echo
+
+    # :command.usage_examples
+    printf "%s\n" "Examples:"
+    printf "  goodreads books search artificial condition wells\n"
+    printf "  goodreads books search 9783150144336\n"
     echo
 
   fi
@@ -2459,6 +2502,10 @@ gr::blog_json() {
 # Default for the book_cache_ttl config key (seconds).
 readonly GR_BOOK_CACHE_TTL_DEFAULT=$((100 * 24 * 3600))
 
+# The search endpoint's fixed cap; it ignores limit/page parameters.
+# shellcheck disable=SC2034 # used by books_search_command.sh
+readonly GR_SEARCH_MAX_RESULTS=5
+
 # jq defs for displaying book titles. Prepend to jq programs.
 # strip_tagline: heuristic, not a real parse -- "Title: tag-line" gets the
 # tag-line dropped only when the whole title exceeds 30 chars AND the part
@@ -2489,6 +2536,25 @@ gr::book_file() {
 # The title slug is decorative; book URLs resolve by id alone.
 gr::book_url() {
   echo "https://www.goodreads.com/book/show/$1"
+}
+
+# Searches goodreads.com for $1 (title, author and/or ISBN). Prints [{book_id,
+# work_id, title, author, pages, rating, ratings, url}], best match first.
+# Uses the search box's JSON autocomplete: /search itself is bot-challenged.
+gr::search_books() {
+  local query body
+  query="$(jq -rn --arg q "$1" '$q | @uri')" || return 1
+  body="$(GR_HTTP_EXPECT='^[[:space:]]*\[' gr::http_get "https://www.goodreads.com/book/auto_complete?format=json&q=$query")" || return 1
+  jq -c '[.[] | {
+    book_id: (.bookId | tostring),
+    work_id: (.workId | if . then tostring else null end),
+    title,
+    author: .author.name,
+    pages: .numPages,
+    rating: (.avgRating | if . then tonumber else null end),
+    ratings: .ratingsCount,
+    url: "https://www.goodreads.com/book/show/\(.bookId)"
+  }]' <<< "$body"
 }
 
 # Random grammatical fake slug, e.g. "a-blue-box" or "three-old-lamps".
@@ -4916,114 +4982,115 @@ send_completions() {
   echo $'    18:--data-path) return 2 ;;'
   echo $'    18:--offline) return 0 ;;'
   echo $'    18:--help|18:-h) return 0 ;;'
-  echo $'    18:--all|18:-a) return 0 ;;'
+  echo $'    18:--json|18:-J) return 0 ;;'
   echo $'    19:--data-path) return 2 ;;'
   echo $'    19:--offline) return 0 ;;'
   echo $'    19:--help|19:-h) return 0 ;;'
+  echo $'    19:--all|19:-a) return 0 ;;'
   echo $'    20:--data-path) return 2 ;;'
-  echo $'    20:--id) return 2 ;;'
-  echo $'    20:--title) return 2 ;;'
-  echo $'    20:--start) return 2 ;;'
-  echo $'    20:--end) return 2 ;;'
-  echo $'    20:--badges) return 2 ;;'
-  echo $'    20:--badge) return 2 ;;'
-  echo $'    20:--blogs) return 2 ;;'
-  echo $'    20:--blog) return 2 ;;'
-  echo $'    20:--collections) return 2 ;;'
-  echo $'    20:--collection) return 2 ;;'
-  echo $'    20:--blog-window) return 2 ;;'
-  echo $'    20:--collection-window) return 2 ;;'
   echo $'    20:--offline) return 0 ;;'
   echo $'    20:--help|20:-h) return 0 ;;'
-  echo $'    20:--no-badges) return 0 ;;'
-  echo $'    20:--no-blogs) return 0 ;;'
-  echo $'    20:--no-goals) return 0 ;;'
   echo $'    21:--data-path) return 2 ;;'
+  echo $'    21:--id) return 2 ;;'
+  echo $'    21:--title) return 2 ;;'
+  echo $'    21:--start) return 2 ;;'
+  echo $'    21:--end) return 2 ;;'
+  echo $'    21:--badges) return 2 ;;'
+  echo $'    21:--badge) return 2 ;;'
+  echo $'    21:--blogs) return 2 ;;'
+  echo $'    21:--blog) return 2 ;;'
+  echo $'    21:--collections) return 2 ;;'
+  echo $'    21:--collection) return 2 ;;'
+  echo $'    21:--blog-window) return 2 ;;'
+  echo $'    21:--collection-window) return 2 ;;'
   echo $'    21:--offline) return 0 ;;'
   echo $'    21:--help|21:-h) return 0 ;;'
+  echo $'    21:--no-badges) return 0 ;;'
+  echo $'    21:--no-blogs) return 0 ;;'
+  echo $'    21:--no-goals) return 0 ;;'
   echo $'    22:--data-path) return 2 ;;'
   echo $'    22:--offline) return 0 ;;'
   echo $'    22:--help|22:-h) return 0 ;;'
-  echo $'    22:--json|22:-J) return 0 ;;'
   echo $'    23:--data-path) return 2 ;;'
-  echo $'    23:--title) return 2 ;;'
-  echo $'    23:--start) return 2 ;;'
-  echo $'    23:--end) return 2 ;;'
-  echo $'    23:--blogs) return 2 ;;'
-  echo $'    23:--badges) return 2 ;;'
-  echo $'    23:--add-blog) return 2 ;;'
-  echo $'    23:--remove-blog) return 2 ;;'
-  echo $'    23:--collections) return 2 ;;'
-  echo $'    23:--add-collection) return 2 ;;'
-  echo $'    23:--remove-collection) return 2 ;;'
-  echo $'    23:--blog-window) return 2 ;;'
-  echo $'    23:--collection-window) return 2 ;;'
-  echo $'    23:--add-badge) return 2 ;;'
-  echo $'    23:--remove-badge) return 2 ;;'
   echo $'    23:--offline) return 0 ;;'
   echo $'    23:--help|23:-h) return 0 ;;'
+  echo $'    23:--json|23:-J) return 0 ;;'
   echo $'    24:--data-path) return 2 ;;'
+  echo $'    24:--title) return 2 ;;'
+  echo $'    24:--start) return 2 ;;'
+  echo $'    24:--end) return 2 ;;'
+  echo $'    24:--blogs) return 2 ;;'
+  echo $'    24:--badges) return 2 ;;'
+  echo $'    24:--add-blog) return 2 ;;'
+  echo $'    24:--remove-blog) return 2 ;;'
+  echo $'    24:--collections) return 2 ;;'
+  echo $'    24:--add-collection) return 2 ;;'
+  echo $'    24:--remove-collection) return 2 ;;'
+  echo $'    24:--blog-window) return 2 ;;'
+  echo $'    24:--collection-window) return 2 ;;'
+  echo $'    24:--add-badge) return 2 ;;'
+  echo $'    24:--remove-badge) return 2 ;;'
   echo $'    24:--offline) return 0 ;;'
   echo $'    24:--help|24:-h) return 0 ;;'
-  echo $'    24:--all|24:-a) return 0 ;;'
   echo $'    25:--data-path) return 2 ;;'
-  echo $'    25:--challenge|25:-c) return 2 ;;'
-  echo $'    25:--blog|25:-b) return 2 ;;'
-  echo $'    25:--collection) return 2 ;;'
-  echo $'    25:--read) return 2 ;;'
-  echo $'    25:--prefs) return 2 ;;'
-  echo $'    25:--pref) return 2 ;;'
-  echo $'    25:--reread-pref) return 2 ;;'
-  echo $'    25:--optimize|25:-o) return 2 ;;'
-  echo $'    25:--max-size|25:-m) return 2 ;;'
-  echo $'    25:--min-size) return 2 ;;'
-  echo $'    25:--size|25:-s) return 2 ;;'
-  echo $'    25:--top|25:-n) return 2 ;;'
-  echo $'    25:--alternatives|25:-a) return 2 ;;'
   echo $'    25:--offline) return 0 ;;'
   echo $'    25:--help|25:-h) return 0 ;;'
-  echo $'    25:--no-read) return 0 ;;'
-  echo $'    25:--no-prefs) return 0 ;;'
-  echo $'    25:--json|25:-J) return 0 ;;'
+  echo $'    25:--all|25:-a) return 0 ;;'
   echo $'    26:--data-path) return 2 ;;'
+  echo $'    26:--challenge|26:-c) return 2 ;;'
+  echo $'    26:--blog|26:-b) return 2 ;;'
+  echo $'    26:--collection) return 2 ;;'
+  echo $'    26:--read) return 2 ;;'
+  echo $'    26:--prefs) return 2 ;;'
+  echo $'    26:--pref) return 2 ;;'
+  echo $'    26:--reread-pref) return 2 ;;'
+  echo $'    26:--optimize|26:-o) return 2 ;;'
+  echo $'    26:--max-size|26:-m) return 2 ;;'
+  echo $'    26:--min-size) return 2 ;;'
+  echo $'    26:--size|26:-s) return 2 ;;'
+  echo $'    26:--top|26:-n) return 2 ;;'
+  echo $'    26:--alternatives|26:-a) return 2 ;;'
   echo $'    26:--offline) return 0 ;;'
   echo $'    26:--help|26:-h) return 0 ;;'
+  echo $'    26:--no-read) return 0 ;;'
+  echo $'    26:--no-prefs) return 0 ;;'
+  echo $'    26:--json|26:-J) return 0 ;;'
   echo $'    27:--data-path) return 2 ;;'
   echo $'    27:--offline) return 0 ;;'
   echo $'    27:--help|27:-h) return 0 ;;'
   echo $'    28:--data-path) return 2 ;;'
-  echo $'    28:--title) return 2 ;;'
-  echo $'    28:--books) return 2 ;;'
-  echo $'    28:--date) return 2 ;;'
-  echo $'    28:--pref) return 2 ;;'
-  echo $'    28:--url) return 2 ;;'
-  echo $'    28:--collections) return 2 ;;'
   echo $'    28:--offline) return 0 ;;'
   echo $'    28:--help|28:-h) return 0 ;;'
   echo $'    29:--data-path) return 2 ;;'
+  echo $'    29:--title) return 2 ;;'
+  echo $'    29:--books) return 2 ;;'
+  echo $'    29:--date) return 2 ;;'
+  echo $'    29:--pref) return 2 ;;'
+  echo $'    29:--url) return 2 ;;'
+  echo $'    29:--collections) return 2 ;;'
   echo $'    29:--offline) return 0 ;;'
   echo $'    29:--help|29:-h) return 0 ;;'
-  echo $'    29:--json|29:-J) return 0 ;;'
   echo $'    30:--data-path) return 2 ;;'
-  echo $'    30:--title) return 2 ;;'
-  echo $'    30:--url) return 2 ;;'
-  echo $'    30:--books) return 2 ;;'
-  echo $'    30:--add-book) return 2 ;;'
-  echo $'    30:--remove-book) return 2 ;;'
-  echo $'    30:--date) return 2 ;;'
-  echo $'    30:--pref) return 2 ;;'
-  echo $'    30:--collections) return 2 ;;'
-  echo $'    30:--add-collection) return 2 ;;'
-  echo $'    30:--remove-collection) return 2 ;;'
   echo $'    30:--offline) return 0 ;;'
   echo $'    30:--help|30:-h) return 0 ;;'
+  echo $'    30:--json|30:-J) return 0 ;;'
   echo $'    31:--data-path) return 2 ;;'
+  echo $'    31:--title) return 2 ;;'
+  echo $'    31:--url) return 2 ;;'
+  echo $'    31:--books) return 2 ;;'
+  echo $'    31:--add-book) return 2 ;;'
+  echo $'    31:--remove-book) return 2 ;;'
+  echo $'    31:--date) return 2 ;;'
+  echo $'    31:--pref) return 2 ;;'
+  echo $'    31:--collections) return 2 ;;'
+  echo $'    31:--add-collection) return 2 ;;'
+  echo $'    31:--remove-collection) return 2 ;;'
   echo $'    31:--offline) return 0 ;;'
   echo $'    31:--help|31:-h) return 0 ;;'
-  echo $'    31:--all|31:-a) return 0 ;;'
   echo $'    32:--data-path) return 2 ;;'
   echo $'    32:--offline) return 0 ;;'
   echo $'    32:--help|32:-h) return 0 ;;'
+  echo $'    32:--all|32:-a) return 0 ;;'
   echo $'    33:--data-path) return 2 ;;'
   echo $'    33:--offline) return 0 ;;'
   echo $'    33:--help|33:-h) return 0 ;;'
@@ -5036,7 +5103,10 @@ send_completions() {
   echo $'    36:--data-path) return 2 ;;'
   echo $'    36:--offline) return 0 ;;'
   echo $'    36:--help|36:-h) return 0 ;;'
-  echo $'    36:--all|36:-a) return 0 ;;'
+  echo $'    37:--data-path) return 2 ;;'
+  echo $'    37:--offline) return 0 ;;'
+  echo $'    37:--help|37:-h) return 0 ;;'
+  echo $'    37:--all|37:-a) return 0 ;;'
   echo $'  esac'
   echo $''
   echo $'  return 1'
@@ -5078,19 +5148,19 @@ send_completions() {
   echo $'        node_word_count=1'
   echo $'        ;;'
   echo $'      0:challenges)'
-  echo $'        node_id=19'
+  echo $'        node_id=20'
   echo $'        node_word_count=1'
   echo $'        ;;'
   echo $'      0:solve)'
-  echo $'        node_id=25'
-  echo $'        node_word_count=1'
-  echo $'        ;;'
-  echo $'      0:collections)'
   echo $'        node_id=26'
   echo $'        node_word_count=1'
   echo $'        ;;'
+  echo $'      0:collections)'
+  echo $'        node_id=27'
+  echo $'        node_word_count=1'
+  echo $'        ;;'
   echo $'      0:config)'
-  echo $'        node_id=32'
+  echo $'        node_id=33'
   echo $'        node_word_count=1'
   echo $'        ;;'
   echo $'      2:import)'
@@ -5161,96 +5231,100 @@ send_completions() {
   echo $'        node_id=17'
   echo $'        node_word_count=2'
   echo $'        ;;'
-  echo $'      14:remove)'
+  echo $'      14:search)'
   echo $'        node_id=18'
+  echo $'        node_word_count=2'
+  echo $'        ;;'
+  echo $'      14:remove)'
+  echo $'        node_id=19'
   echo $'        node_word_count=2'
   echo $'        ;;'
   echo $'      14:rm)'
-  echo $'        node_id=18'
+  echo $'        node_id=19'
   echo $'        node_word_count=2'
   echo $'        ;;'
-  echo $'      19:create)'
-  echo $'        node_id=20'
-  echo $'        node_word_count=2'
-  echo $'        ;;'
-  echo $'      19:new)'
-  echo $'        node_id=20'
-  echo $'        node_word_count=2'
-  echo $'        ;;'
-  echo $'      19:list)'
+  echo $'      20:create)'
   echo $'        node_id=21'
   echo $'        node_word_count=2'
   echo $'        ;;'
-  echo $'      19:ls)'
+  echo $'      20:new)'
   echo $'        node_id=21'
   echo $'        node_word_count=2'
   echo $'        ;;'
-  echo $'      19:get)'
+  echo $'      20:list)'
   echo $'        node_id=22'
   echo $'        node_word_count=2'
   echo $'        ;;'
-  echo $'      19:edit)'
+  echo $'      20:ls)'
+  echo $'        node_id=22'
+  echo $'        node_word_count=2'
+  echo $'        ;;'
+  echo $'      20:get)'
   echo $'        node_id=23'
   echo $'        node_word_count=2'
   echo $'        ;;'
-  echo $'      19:remove)'
+  echo $'      20:edit)'
   echo $'        node_id=24'
   echo $'        node_word_count=2'
   echo $'        ;;'
-  echo $'      19:rm)'
-  echo $'        node_id=24'
+  echo $'      20:remove)'
+  echo $'        node_id=25'
   echo $'        node_word_count=2'
   echo $'        ;;'
-  echo $'      26:list)'
-  echo $'        node_id=27'
+  echo $'      20:rm)'
+  echo $'        node_id=25'
   echo $'        node_word_count=2'
   echo $'        ;;'
-  echo $'      26:ls)'
-  echo $'        node_id=27'
-  echo $'        node_word_count=2'
-  echo $'        ;;'
-  echo $'      26:create)'
+  echo $'      27:list)'
   echo $'        node_id=28'
   echo $'        node_word_count=2'
   echo $'        ;;'
-  echo $'      26:new)'
+  echo $'      27:ls)'
   echo $'        node_id=28'
   echo $'        node_word_count=2'
   echo $'        ;;'
-  echo $'      26:get)'
+  echo $'      27:create)'
   echo $'        node_id=29'
   echo $'        node_word_count=2'
   echo $'        ;;'
-  echo $'      26:edit)'
+  echo $'      27:new)'
+  echo $'        node_id=29'
+  echo $'        node_word_count=2'
+  echo $'        ;;'
+  echo $'      27:get)'
   echo $'        node_id=30'
   echo $'        node_word_count=2'
   echo $'        ;;'
-  echo $'      26:remove)'
+  echo $'      27:edit)'
   echo $'        node_id=31'
   echo $'        node_word_count=2'
   echo $'        ;;'
-  echo $'      26:rm)'
-  echo $'        node_id=31'
+  echo $'      27:remove)'
+  echo $'        node_id=32'
   echo $'        node_word_count=2'
   echo $'        ;;'
-  echo $'      32:list)'
-  echo $'        node_id=33'
+  echo $'      27:rm)'
+  echo $'        node_id=32'
   echo $'        node_word_count=2'
   echo $'        ;;'
-  echo $'      32:ls)'
-  echo $'        node_id=33'
-  echo $'        node_word_count=2'
-  echo $'        ;;'
-  echo $'      32:get)'
+  echo $'      33:list)'
   echo $'        node_id=34'
   echo $'        node_word_count=2'
   echo $'        ;;'
-  echo $'      32:set)'
+  echo $'      33:ls)'
+  echo $'        node_id=34'
+  echo $'        node_word_count=2'
+  echo $'        ;;'
+  echo $'      33:get)'
   echo $'        node_id=35'
   echo $'        node_word_count=2'
   echo $'        ;;'
-  echo $'      32:unset)'
+  echo $'      33:set)'
   echo $'        node_id=36'
+  echo $'        node_word_count=2'
+  echo $'        ;;'
+  echo $'      33:unset)'
+  echo $'        node_id=37'
   echo $'        node_word_count=2'
   echo $'        ;;'
   echo $'      *)'
@@ -5412,45 +5486,45 @@ send_completions() {
   echo $'    20:--data-path)'
   echo $'      return'
   echo $'      ;;'
-  echo $'    20:--id)'
-  echo $'      return'
-  echo $'      ;;'
-  echo $'    20:--title)'
-  echo $'      return'
-  echo $'      ;;'
-  echo $'    20:--start)'
-  echo $'      return'
-  echo $'      ;;'
-  echo $'    20:--end)'
-  echo $'      return'
-  echo $'      ;;'
-  echo $'    20:--badges)'
-  echo $'      return'
-  echo $'      ;;'
-  echo $'    20:--badge)'
-  echo $'      return'
-  echo $'      ;;'
-  echo $'    20:--blogs)'
-  echo $'      return'
-  echo $'      ;;'
-  echo $'    20:--blog)'
-  echo $'      return'
-  echo $'      ;;'
-  echo $'    20:--collections)'
-  echo $'      while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "$(ls \"${GOODREADS_DATA:-$HOME/.goodreads}/collections\" 2>/dev/null | sed \"s/\\.json$//\")" -- "$cur")'
-  echo $'      return'
-  echo $'      ;;'
-  echo $'    20:--collection)'
-  echo $'      while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "$(ls \"${GOODREADS_DATA:-$HOME/.goodreads}/collections\" 2>/dev/null | sed \"s/\\.json$//\")" -- "$cur")'
-  echo $'      return'
-  echo $'      ;;'
-  echo $'    20:--blog-window)'
-  echo $'      return'
-  echo $'      ;;'
-  echo $'    20:--collection-window)'
-  echo $'      return'
-  echo $'      ;;'
   echo $'    21:--data-path)'
+  echo $'      return'
+  echo $'      ;;'
+  echo $'    21:--id)'
+  echo $'      return'
+  echo $'      ;;'
+  echo $'    21:--title)'
+  echo $'      return'
+  echo $'      ;;'
+  echo $'    21:--start)'
+  echo $'      return'
+  echo $'      ;;'
+  echo $'    21:--end)'
+  echo $'      return'
+  echo $'      ;;'
+  echo $'    21:--badges)'
+  echo $'      return'
+  echo $'      ;;'
+  echo $'    21:--badge)'
+  echo $'      return'
+  echo $'      ;;'
+  echo $'    21:--blogs)'
+  echo $'      return'
+  echo $'      ;;'
+  echo $'    21:--blog)'
+  echo $'      return'
+  echo $'      ;;'
+  echo $'    21:--collections)'
+  echo $'      while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "$(ls \"${GOODREADS_DATA:-$HOME/.goodreads}/collections\" 2>/dev/null | sed \"s/\\.json$//\")" -- "$cur")'
+  echo $'      return'
+  echo $'      ;;'
+  echo $'    21:--collection)'
+  echo $'      while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "$(ls \"${GOODREADS_DATA:-$HOME/.goodreads}/collections\" 2>/dev/null | sed \"s/\\.json$//\")" -- "$cur")'
+  echo $'      return'
+  echo $'      ;;'
+  echo $'    21:--blog-window)'
+  echo $'      return'
+  echo $'      ;;'
+  echo $'    21:--collection-window)'
   echo $'      return'
   echo $'      ;;'
   echo $'    22:--data-path)'
@@ -5459,105 +5533,105 @@ send_completions() {
   echo $'    23:--data-path)'
   echo $'      return'
   echo $'      ;;'
-  echo $'    23:--title)'
+  echo $'    24:--data-path)'
   echo $'      return'
   echo $'      ;;'
-  echo $'    23:--start)'
+  echo $'    24:--title)'
   echo $'      return'
   echo $'      ;;'
-  echo $'    23:--end)'
+  echo $'    24:--start)'
   echo $'      return'
   echo $'      ;;'
-  echo $'    23:--blogs)'
+  echo $'    24:--end)'
   echo $'      return'
   echo $'      ;;'
-  echo $'    23:--badges)'
+  echo $'    24:--blogs)'
   echo $'      return'
   echo $'      ;;'
-  echo $'    23:--add-blog)'
+  echo $'    24:--badges)'
+  echo $'      return'
+  echo $'      ;;'
+  echo $'    24:--add-blog)'
   echo $'      while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "$(ls \"${GOODREADS_DATA:-$HOME/.goodreads}/blogs\" 2>/dev/null | sed \"s/\\.json$//\")" -- "$cur")'
   echo $'      return'
   echo $'      ;;'
-  echo $'    23:--remove-blog)'
+  echo $'    24:--remove-blog)'
   echo $'      return'
   echo $'      ;;'
-  echo $'    23:--collections)'
+  echo $'    24:--collections)'
   echo $'      while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "$(ls \"${GOODREADS_DATA:-$HOME/.goodreads}/collections\" 2>/dev/null | sed \"s/\\.json$//\")" -- "$cur")'
   echo $'      return'
   echo $'      ;;'
-  echo $'    23:--add-collection)'
+  echo $'    24:--add-collection)'
   echo $'      while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "$(ls \"${GOODREADS_DATA:-$HOME/.goodreads}/collections\" 2>/dev/null | sed \"s/\\.json$//\")" -- "$cur")'
   echo $'      return'
   echo $'      ;;'
-  echo $'    23:--remove-collection)'
+  echo $'    24:--remove-collection)'
   echo $'      while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "$(ls \"${GOODREADS_DATA:-$HOME/.goodreads}/collections\" 2>/dev/null | sed \"s/\\.json$//\")" -- "$cur")'
   echo $'      return'
   echo $'      ;;'
-  echo $'    23:--blog-window)'
+  echo $'    24:--blog-window)'
   echo $'      return'
   echo $'      ;;'
-  echo $'    23:--collection-window)'
+  echo $'    24:--collection-window)'
   echo $'      return'
   echo $'      ;;'
-  echo $'    23:--add-badge)'
+  echo $'    24:--add-badge)'
   echo $'      return'
   echo $'      ;;'
-  echo $'    23:--remove-badge)'
-  echo $'      return'
-  echo $'      ;;'
-  echo $'    24:--data-path)'
+  echo $'    24:--remove-badge)'
   echo $'      return'
   echo $'      ;;'
   echo $'    25:--data-path)'
   echo $'      return'
   echo $'      ;;'
-  echo $'    25:--challenge|25:-c)'
+  echo $'    26:--data-path)'
+  echo $'      return'
+  echo $'      ;;'
+  echo $'    26:--challenge|26:-c)'
   echo $'      while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "$(ls \"${GOODREADS_DATA:-$HOME/.goodreads}/challenges\" 2>/dev/null | sed \"s/\\.json$//\")" -- "$cur")'
   echo $'      return'
   echo $'      ;;'
-  echo $'    25:--blog|25:-b)'
+  echo $'    26:--blog|26:-b)'
   echo $'      while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "$(ls \"${GOODREADS_DATA:-$HOME/.goodreads}/blogs\" 2>/dev/null | sed \"s/\\.json$//\")" -- "$cur")'
   echo $'      return'
   echo $'      ;;'
-  echo $'    25:--collection)'
+  echo $'    26:--collection)'
   echo $'      while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "$(ls \"${GOODREADS_DATA:-$HOME/.goodreads}/collections\" 2>/dev/null | sed \"s/\\.json$//\")" -- "$cur")'
   echo $'      return'
   echo $'      ;;'
-  echo $'    25:--read)'
+  echo $'    26:--read)'
   echo $'      while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "$(ls \"${GOODREADS_DATA:-$HOME/.goodreads}/collections\" 2>/dev/null | sed \"s/\\.json$//\")" -- "$cur")'
   echo $'      return'
   echo $'      ;;'
-  echo $'    25:--prefs)'
+  echo $'    26:--prefs)'
   echo $'      while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "$(ls \"${GOODREADS_DATA:-$HOME/.goodreads}/collections\" 2>/dev/null | sed \"s/\\.json$//\")" -- "$cur")'
   echo $'      return'
   echo $'      ;;'
-  echo $'    25:--pref)'
+  echo $'    26:--pref)'
   echo $'      return'
   echo $'      ;;'
-  echo $'    25:--reread-pref)'
+  echo $'    26:--reread-pref)'
   echo $'      return'
   echo $'      ;;'
-  echo $'    25:--optimize|25:-o)'
+  echo $'    26:--optimize|26:-o)'
   echo $'      while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "count pages rating" -- "$cur")'
   echo $'      return'
   echo $'      ;;'
-  echo $'    25:--max-size|25:-m)'
+  echo $'    26:--max-size|26:-m)'
   echo $'      return'
   echo $'      ;;'
-  echo $'    25:--min-size)'
+  echo $'    26:--min-size)'
   echo $'      return'
   echo $'      ;;'
-  echo $'    25:--size|25:-s)'
+  echo $'    26:--size|26:-s)'
   echo $'      return'
   echo $'      ;;'
-  echo $'    25:--top|25:-n)'
+  echo $'    26:--top|26:-n)'
   echo $'      while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "all" -- "$cur")'
   echo $'      return'
   echo $'      ;;'
-  echo $'    25:--alternatives|25:-a)'
-  echo $'      return'
-  echo $'      ;;'
-  echo $'    26:--data-path)'
+  echo $'    26:--alternatives|26:-a)'
   echo $'      return'
   echo $'      ;;'
   echo $'    27:--data-path)'
@@ -5566,65 +5640,65 @@ send_completions() {
   echo $'    28:--data-path)'
   echo $'      return'
   echo $'      ;;'
-  echo $'    28:--title)'
-  echo $'      return'
-  echo $'      ;;'
-  echo $'    28:--books)'
-  echo $'      return'
-  echo $'      ;;'
-  echo $'    28:--date)'
-  echo $'      return'
-  echo $'      ;;'
-  echo $'    28:--pref)'
-  echo $'      return'
-  echo $'      ;;'
-  echo $'    28:--url)'
-  echo $'      return'
-  echo $'      ;;'
-  echo $'    28:--collections)'
-  echo $'      while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "$(ls \"${GOODREADS_DATA:-$HOME/.goodreads}/collections\" 2>/dev/null | sed \"s/\\.json$//\")" -- "$cur")'
-  echo $'      return'
-  echo $'      ;;'
   echo $'    29:--data-path)'
+  echo $'      return'
+  echo $'      ;;'
+  echo $'    29:--title)'
+  echo $'      return'
+  echo $'      ;;'
+  echo $'    29:--books)'
+  echo $'      return'
+  echo $'      ;;'
+  echo $'    29:--date)'
+  echo $'      return'
+  echo $'      ;;'
+  echo $'    29:--pref)'
+  echo $'      return'
+  echo $'      ;;'
+  echo $'    29:--url)'
+  echo $'      return'
+  echo $'      ;;'
+  echo $'    29:--collections)'
+  echo $'      while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "$(ls \"${GOODREADS_DATA:-$HOME/.goodreads}/collections\" 2>/dev/null | sed \"s/\\.json$//\")" -- "$cur")'
   echo $'      return'
   echo $'      ;;'
   echo $'    30:--data-path)'
   echo $'      return'
   echo $'      ;;'
-  echo $'    30:--title)'
-  echo $'      return'
-  echo $'      ;;'
-  echo $'    30:--url)'
-  echo $'      return'
-  echo $'      ;;'
-  echo $'    30:--books)'
-  echo $'      return'
-  echo $'      ;;'
-  echo $'    30:--add-book)'
-  echo $'      return'
-  echo $'      ;;'
-  echo $'    30:--remove-book)'
-  echo $'      return'
-  echo $'      ;;'
-  echo $'    30:--date)'
-  echo $'      return'
-  echo $'      ;;'
-  echo $'    30:--pref)'
-  echo $'      return'
-  echo $'      ;;'
-  echo $'    30:--collections)'
-  echo $'      while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "$(ls \"${GOODREADS_DATA:-$HOME/.goodreads}/collections\" 2>/dev/null | sed \"s/\\.json$//\")" -- "$cur")'
-  echo $'      return'
-  echo $'      ;;'
-  echo $'    30:--add-collection)'
-  echo $'      while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "$(ls \"${GOODREADS_DATA:-$HOME/.goodreads}/collections\" 2>/dev/null | sed \"s/\\.json$//\")" -- "$cur")'
-  echo $'      return'
-  echo $'      ;;'
-  echo $'    30:--remove-collection)'
-  echo $'      while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "$(ls \"${GOODREADS_DATA:-$HOME/.goodreads}/collections\" 2>/dev/null | sed \"s/\\.json$//\")" -- "$cur")'
-  echo $'      return'
-  echo $'      ;;'
   echo $'    31:--data-path)'
+  echo $'      return'
+  echo $'      ;;'
+  echo $'    31:--title)'
+  echo $'      return'
+  echo $'      ;;'
+  echo $'    31:--url)'
+  echo $'      return'
+  echo $'      ;;'
+  echo $'    31:--books)'
+  echo $'      return'
+  echo $'      ;;'
+  echo $'    31:--add-book)'
+  echo $'      return'
+  echo $'      ;;'
+  echo $'    31:--remove-book)'
+  echo $'      return'
+  echo $'      ;;'
+  echo $'    31:--date)'
+  echo $'      return'
+  echo $'      ;;'
+  echo $'    31:--pref)'
+  echo $'      return'
+  echo $'      ;;'
+  echo $'    31:--collections)'
+  echo $'      while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "$(ls \"${GOODREADS_DATA:-$HOME/.goodreads}/collections\" 2>/dev/null | sed \"s/\\.json$//\")" -- "$cur")'
+  echo $'      return'
+  echo $'      ;;'
+  echo $'    31:--add-collection)'
+  echo $'      while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "$(ls \"${GOODREADS_DATA:-$HOME/.goodreads}/collections\" 2>/dev/null | sed \"s/\\.json$//\")" -- "$cur")'
+  echo $'      return'
+  echo $'      ;;'
+  echo $'    31:--remove-collection)'
+  echo $'      while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "$(ls \"${GOODREADS_DATA:-$HOME/.goodreads}/collections\" 2>/dev/null | sed \"s/\\.json$//\")" -- "$cur")'
   echo $'      return'
   echo $'      ;;'
   echo $'    32:--data-path)'
@@ -5640,6 +5714,9 @@ send_completions() {
   echo $'      return'
   echo $'      ;;'
   echo $'    36:--data-path)'
+  echo $'      return'
+  echo $'      ;;'
+  echo $'    37:--data-path)'
   echo $'      return'
   echo $'      ;;'
   echo $'  esac'
@@ -5659,18 +5736,18 @@ send_completions() {
   echo $'        return'
   echo $'        ;;'
   echo $'      14)'
-  echo $'        while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "fetch list ls get remove rm $([[ \" ${COMP_WORDS[*]} \" == *\" list \"* || \" ${COMP_WORDS[*]} \" == *\" ls \"* ]] && ls \"${GOODREADS_DATA:-$HOME/.goodreads}/books\" 2>/dev/null | sed \"s/\\.json$//\")" -- "$cur")'
+  echo $'        while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "fetch list ls get search remove rm $([[ \" ${COMP_WORDS[*]} \" == *\" list \"* || \" ${COMP_WORDS[*]} \" == *\" ls \"* ]] && ls \"${GOODREADS_DATA:-$HOME/.goodreads}/books\" 2>/dev/null | sed \"s/\\.json$//\")" -- "$cur")'
   echo $'        return'
   echo $'        ;;'
-  echo $'      19)'
+  echo $'      20)'
   echo $'        while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "create new list ls get edit remove rm" -- "$cur")'
   echo $'        return'
   echo $'        ;;'
-  echo $'      26)'
+  echo $'      27)'
   echo $'        while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "list ls create new get edit remove rm" -- "$cur")'
   echo $'        return'
   echo $'        ;;'
-  echo $'      32)'
+  echo $'      33)'
   echo $'        while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "list ls get set unset" -- "$cur")'
   echo $'        return'
   echo $'        ;;'
@@ -5858,7 +5935,7 @@ send_completions() {
   echo $'        _goodreads_completions_option_seen "--data-path" || words+=("--data-path")'
   echo $'        _goodreads_completions_option_seen "--offline" || words+=("--offline")'
   echo $'        _goodreads_completions_option_seen "--help" "-h" || words+=("--help" "-h")'
-  echo $'        _goodreads_completions_option_seen "--all" "-a" || words+=("--all" "-a")'
+  echo $'        _goodreads_completions_option_seen "--json" "-J" || words+=("--json" "-J")'
   echo $'        while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "${words[*]}" -- "$cur")'
   echo $'        return'
   echo $'        ;;'
@@ -5867,10 +5944,19 @@ send_completions() {
   echo $'        _goodreads_completions_option_seen "--data-path" || words+=("--data-path")'
   echo $'        _goodreads_completions_option_seen "--offline" || words+=("--offline")'
   echo $'        _goodreads_completions_option_seen "--help" "-h" || words+=("--help" "-h")'
+  echo $'        _goodreads_completions_option_seen "--all" "-a" || words+=("--all" "-a")'
   echo $'        while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "${words[*]}" -- "$cur")'
   echo $'        return'
   echo $'        ;;'
   echo $'      20)'
+  echo $'        local words=()'
+  echo $'        _goodreads_completions_option_seen "--data-path" || words+=("--data-path")'
+  echo $'        _goodreads_completions_option_seen "--offline" || words+=("--offline")'
+  echo $'        _goodreads_completions_option_seen "--help" "-h" || words+=("--help" "-h")'
+  echo $'        while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "${words[*]}" -- "$cur")'
+  echo $'        return'
+  echo $'        ;;'
+  echo $'      21)'
   echo $'        local words=()'
   echo $'        _goodreads_completions_option_seen "--data-path" || words+=("--data-path")'
   echo $'        _goodreads_completions_option_seen "--offline" || words+=("--offline")'
@@ -5893,7 +5979,7 @@ send_completions() {
   echo $'        while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "${words[*]}" -- "$cur")'
   echo $'        return'
   echo $'        ;;'
-  echo $'      21)'
+  echo $'      22)'
   echo $'        local words=()'
   echo $'        _goodreads_completions_option_seen "--data-path" || words+=("--data-path")'
   echo $'        _goodreads_completions_option_seen "--offline" || words+=("--offline")'
@@ -5901,7 +5987,7 @@ send_completions() {
   echo $'        while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "${words[*]}" -- "$cur")'
   echo $'        return'
   echo $'        ;;'
-  echo $'      22)'
+  echo $'      23)'
   echo $'        local words=()'
   echo $'        _goodreads_completions_option_seen "--data-path" || words+=("--data-path")'
   echo $'        _goodreads_completions_option_seen "--offline" || words+=("--offline")'
@@ -5910,7 +5996,7 @@ send_completions() {
   echo $'        while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "${words[*]}" -- "$cur")'
   echo $'        return'
   echo $'        ;;'
-  echo $'      23)'
+  echo $'      24)'
   echo $'        local words=()'
   echo $'        _goodreads_completions_option_seen "--data-path" || words+=("--data-path")'
   echo $'        _goodreads_completions_option_seen "--offline" || words+=("--offline")'
@@ -5932,7 +6018,7 @@ send_completions() {
   echo $'        while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "${words[*]}" -- "$cur")'
   echo $'        return'
   echo $'        ;;'
-  echo $'      24)'
+  echo $'      25)'
   echo $'        local words=()'
   echo $'        _goodreads_completions_option_seen "--data-path" || words+=("--data-path")'
   echo $'        _goodreads_completions_option_seen "--offline" || words+=("--offline")'
@@ -5941,7 +6027,7 @@ send_completions() {
   echo $'        while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "${words[*]}" -- "$cur")'
   echo $'        return'
   echo $'        ;;'
-  echo $'      25)'
+  echo $'      26)'
   echo $'        local words=()'
   echo $'        _goodreads_completions_option_seen "--data-path" || words+=("--data-path")'
   echo $'        _goodreads_completions_option_seen "--offline" || words+=("--offline")'
@@ -5965,14 +6051,6 @@ send_completions() {
   echo $'        while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "${words[*]}" -- "$cur")'
   echo $'        return'
   echo $'        ;;'
-  echo $'      26)'
-  echo $'        local words=()'
-  echo $'        _goodreads_completions_option_seen "--data-path" || words+=("--data-path")'
-  echo $'        _goodreads_completions_option_seen "--offline" || words+=("--offline")'
-  echo $'        _goodreads_completions_option_seen "--help" "-h" || words+=("--help" "-h")'
-  echo $'        while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "${words[*]}" -- "$cur")'
-  echo $'        return'
-  echo $'        ;;'
   echo $'      27)'
   echo $'        local words=()'
   echo $'        _goodreads_completions_option_seen "--data-path" || words+=("--data-path")'
@@ -5986,6 +6064,14 @@ send_completions() {
   echo $'        _goodreads_completions_option_seen "--data-path" || words+=("--data-path")'
   echo $'        _goodreads_completions_option_seen "--offline" || words+=("--offline")'
   echo $'        _goodreads_completions_option_seen "--help" "-h" || words+=("--help" "-h")'
+  echo $'        while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "${words[*]}" -- "$cur")'
+  echo $'        return'
+  echo $'        ;;'
+  echo $'      29)'
+  echo $'        local words=()'
+  echo $'        _goodreads_completions_option_seen "--data-path" || words+=("--data-path")'
+  echo $'        _goodreads_completions_option_seen "--offline" || words+=("--offline")'
+  echo $'        _goodreads_completions_option_seen "--help" "-h" || words+=("--help" "-h")'
   echo $'        _goodreads_completions_option_seen "--title" || words+=("--title")'
   echo $'        _goodreads_completions_option_seen "--books" || words+=("--books")'
   echo $'        _goodreads_completions_option_seen "--date" || words+=("--date")'
@@ -5995,7 +6081,7 @@ send_completions() {
   echo $'        while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "${words[*]}" -- "$cur")'
   echo $'        return'
   echo $'        ;;'
-  echo $'      29)'
+  echo $'      30)'
   echo $'        local words=()'
   echo $'        _goodreads_completions_option_seen "--data-path" || words+=("--data-path")'
   echo $'        _goodreads_completions_option_seen "--offline" || words+=("--offline")'
@@ -6004,7 +6090,7 @@ send_completions() {
   echo $'        while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "${words[*]}" -- "$cur")'
   echo $'        return'
   echo $'        ;;'
-  echo $'      30)'
+  echo $'      31)'
   echo $'        local words=()'
   echo $'        _goodreads_completions_option_seen "--data-path" || words+=("--data-path")'
   echo $'        _goodreads_completions_option_seen "--offline" || words+=("--offline")'
@@ -6022,20 +6108,12 @@ send_completions() {
   echo $'        while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "${words[*]}" -- "$cur")'
   echo $'        return'
   echo $'        ;;'
-  echo $'      31)'
-  echo $'        local words=()'
-  echo $'        _goodreads_completions_option_seen "--data-path" || words+=("--data-path")'
-  echo $'        _goodreads_completions_option_seen "--offline" || words+=("--offline")'
-  echo $'        _goodreads_completions_option_seen "--help" "-h" || words+=("--help" "-h")'
-  echo $'        _goodreads_completions_option_seen "--all" "-a" || words+=("--all" "-a")'
-  echo $'        while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "${words[*]}" -- "$cur")'
-  echo $'        return'
-  echo $'        ;;'
   echo $'      32)'
   echo $'        local words=()'
   echo $'        _goodreads_completions_option_seen "--data-path" || words+=("--data-path")'
   echo $'        _goodreads_completions_option_seen "--offline" || words+=("--offline")'
   echo $'        _goodreads_completions_option_seen "--help" "-h" || words+=("--help" "-h")'
+  echo $'        _goodreads_completions_option_seen "--all" "-a" || words+=("--all" "-a")'
   echo $'        while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "${words[*]}" -- "$cur")'
   echo $'        return'
   echo $'        ;;'
@@ -6064,6 +6142,14 @@ send_completions() {
   echo $'        return'
   echo $'        ;;'
   echo $'      36)'
+  echo $'        local words=()'
+  echo $'        _goodreads_completions_option_seen "--data-path" || words+=("--data-path")'
+  echo $'        _goodreads_completions_option_seen "--offline" || words+=("--offline")'
+  echo $'        _goodreads_completions_option_seen "--help" "-h" || words+=("--help" "-h")'
+  echo $'        while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "${words[*]}" -- "$cur")'
+  echo $'        return'
+  echo $'        ;;'
+  echo $'      37)'
   echo $'        local words=()'
   echo $'        _goodreads_completions_option_seen "--data-path" || words+=("--data-path")'
   echo $'        _goodreads_completions_option_seen "--offline" || words+=("--offline")'
@@ -6098,7 +6184,7 @@ send_completions() {
   echo $'  fi'
   echo $''
   echo $'  if [[ "$node_id" == "14" ]] && (( positional_index >= 0 )); then'
-  echo $'    while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "fetch list ls get remove rm $([[ \" ${COMP_WORDS[*]} \" == *\" list \"* || \" ${COMP_WORDS[*]} \" == *\" ls \"* ]] && ls \"${GOODREADS_DATA:-$HOME/.goodreads}/books\" 2>/dev/null | sed \"s/\\.json$//\")" -- "$cur")'
+  echo $'    while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "fetch list ls get search remove rm $([[ \" ${COMP_WORDS[*]} \" == *\" list \"* || \" ${COMP_WORDS[*]} \" == *\" ls \"* ]] && ls \"${GOODREADS_DATA:-$HOME/.goodreads}/books\" 2>/dev/null | sed \"s/\\.json$//\")" -- "$cur")'
   echo $'    return'
   echo $'  fi'
   echo $''
@@ -6115,16 +6201,20 @@ send_completions() {
   echo $'    return'
   echo $'  fi'
   echo $''
-  echo $'  if [[ "$node_id" == "24" ]] && (( positional_index >= 0 )); then'
+  echo $'  if [[ "$node_id" == "19" ]] && (( positional_index >= 0 )); then'
   echo $'    return'
   echo $'  fi'
   echo $''
-  echo $'  if [[ "$node_id" == "31" ]] && (( positional_index >= 0 )); then'
+  echo $'  if [[ "$node_id" == "25" ]] && (( positional_index >= 0 )); then'
+  echo $'    return'
+  echo $'  fi'
+  echo $''
+  echo $'  if [[ "$node_id" == "32" ]] && (( positional_index >= 0 )); then'
   echo $'    while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "$(ls \"${GOODREADS_DATA:-$HOME/.goodreads}/collections\" 2>/dev/null | sed \"s/\\.json$//\")" -- "$cur")'
   echo $'    return'
   echo $'  fi'
   echo $''
-  echo $'  if [[ "$node_id" == "36" ]] && (( positional_index >= 0 )); then'
+  echo $'  if [[ "$node_id" == "37" ]] && (( positional_index >= 0 )); then'
   echo $'    while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "curl_bin http_request_interval http_challenge_pause http_challenge_probe_pct http_challenge_max_probes fetch_max_consecutive_failures book_cache_ttl" -- "$cur")'
   echo $'    return'
   echo $'  fi'
@@ -6155,37 +6245,37 @@ send_completions() {
   echo $'      while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "$(ls \"${GOODREADS_DATA:-$HOME/.goodreads}/books\" 2>/dev/null | sed \"s/\\.json$//\")" -- "$cur")'
   echo $'      return'
   echo $'      ;;'
-  echo $'    22:0)'
-  echo $'      while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "$(ls \"${GOODREADS_DATA:-$HOME/.goodreads}/challenges\" 2>/dev/null | sed \"s/\\.json$//\")" -- "$cur")'
-  echo $'      return'
-  echo $'      ;;'
   echo $'    23:0)'
   echo $'      while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "$(ls \"${GOODREADS_DATA:-$HOME/.goodreads}/challenges\" 2>/dev/null | sed \"s/\\.json$//\")" -- "$cur")'
   echo $'      return'
   echo $'      ;;'
-  echo $'    25:0)'
+  echo $'    24:0)'
   echo $'      while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "$(ls \"${GOODREADS_DATA:-$HOME/.goodreads}/challenges\" 2>/dev/null | sed \"s/\\.json$//\")" -- "$cur")'
   echo $'      return'
   echo $'      ;;'
-  echo $'    28:0)'
+  echo $'    26:0)'
+  echo $'      while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "$(ls \"${GOODREADS_DATA:-$HOME/.goodreads}/challenges\" 2>/dev/null | sed \"s/\\.json$//\")" -- "$cur")'
   echo $'      return'
   echo $'      ;;'
   echo $'    29:0)'
-  echo $'      while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "$(ls \"${GOODREADS_DATA:-$HOME/.goodreads}/collections\" 2>/dev/null | sed \"s/\\.json$//\")" -- "$cur")'
   echo $'      return'
   echo $'      ;;'
   echo $'    30:0)'
   echo $'      while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "$(ls \"${GOODREADS_DATA:-$HOME/.goodreads}/collections\" 2>/dev/null | sed \"s/\\.json$//\")" -- "$cur")'
   echo $'      return'
   echo $'      ;;'
-  echo $'    34:0)'
-  echo $'      while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "curl_bin http_request_interval http_challenge_pause http_challenge_probe_pct http_challenge_max_probes fetch_max_consecutive_failures book_cache_ttl" -- "$cur")'
+  echo $'    31:0)'
+  echo $'      while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "$(ls \"${GOODREADS_DATA:-$HOME/.goodreads}/collections\" 2>/dev/null | sed \"s/\\.json$//\")" -- "$cur")'
   echo $'      return'
   echo $'      ;;'
   echo $'    35:0)'
+  echo $'      while read -r; do COMPREPLY+=("$REPLY"); done < <(compgen -W "curl_bin http_request_interval http_challenge_pause http_challenge_probe_pct http_challenge_max_probes fetch_max_consecutive_failures book_cache_ttl" -- "$cur")'
   echo $'      return'
   echo $'      ;;'
-  echo $'    35:1)'
+  echo $'    36:0)'
+  echo $'      return'
+  echo $'      ;;'
+  echo $'    36:1)'
   echo $'      return'
   echo $'      ;;'
   echo $'  esac'
@@ -7259,6 +7349,62 @@ goodreads_books_get_command() {
   if [[ -n "$description" ]]; then
     echo
     echo "Description: $description"
+  fi
+
+}
+
+# :command.function
+goodreads_books_search_command() {
+
+  # src/books_search_command.sh
+  : # no-op, keeps the shellcheck directive below line-scoped
+  # shellcheck disable=SC2154 # args is bashly's global associative array
+  json="${args[--json]:-}"
+
+  # bashly joins repeated values %q-escaped; eval re-splits them.
+  words=()
+  eval "words=(${args[query]})"
+  query="${words[*]}"
+  if [[ -z "${query//[[:space:]]/}" ]]; then
+    echo "error: the search query is empty" >&2
+    exit 1
+  fi
+
+  result="$(gr::search_books "$query")" || {
+    echo "error: could not search for: $query" >&2
+    exit 1
+  }
+
+  if [[ -n "$json" ]]; then
+    jq . <<< "$result"
+    exit 0
+  fi
+
+  count="$(jq 'length' <<< "$result")"
+  if [[ "$count" -eq 0 ]]; then
+    echo "No books found for: $query"
+    exit 0
+  fi
+
+  {
+    printf 'id\tauthor\ttitle\tpages\trating\tratings\turl\n'
+    jq -r "$GR_TITLE_JQ_DEFS"'
+      def trunc(n): if (length > n) then (.[0:(n - 1)] + "…") else . end;
+      .[] | [
+        .book_id,
+        (.author // "?" | trunc(30)),
+        (.title // "(no title)" | strip_tagline | trunc(60)),
+        (.pages // "?" | tostring),
+        (.rating // "?" | tostring),
+        (.ratings // "?" | tostring),
+        ("https://goodreads.com/book/show/" + .book_id)
+      ] | @tsv
+    ' <<< "$result"
+  } | column -t -s $'\t' -R 1,4,6
+
+  if [[ "$count" -ge "$GR_SEARCH_MAX_RESULTS" ]]; then
+    echo
+    echo "Goodreads returns at most $GR_SEARCH_MAX_RESULTS matches -- if yours is missing, add the author or search by ISBN."
   fi
 
 }
@@ -10059,6 +10205,13 @@ goodreads_books_parse_requirements() {
       shift $#
       ;;
 
+    search)
+      action="search"
+      shift
+      goodreads_books_search_parse_requirements "$@"
+      shift $#
+      ;;
+
     remove | rm)
       action="remove"
       shift
@@ -10368,6 +10521,74 @@ goodreads_books_get_parse_requirements() {
   # :command.required_args_filter
   if [[ -z ${args['book_id']+x} ]]; then
     printf "missing required argument: BOOK_ID\nusage: goodreads books get BOOK_ID [OPTIONS]\n" >&2
+
+    exit 1
+  fi
+
+}
+
+# :command.parse_requirements
+goodreads_books_search_parse_requirements() {
+  local key
+
+  # :command.fixed_flags_filter
+  while [[ $# -gt 0 ]]; do
+    key="$1"
+    case "$key" in
+      --help | -h)
+        long_usage=yes
+        goodreads_books_search_usage
+        exit
+        ;;
+
+      *)
+        break
+        ;;
+
+    esac
+  done
+
+  # :command.command_filter
+  action="books search"
+
+  # :command.parse_requirements_while
+  while [[ $# -gt 0 ]]; do
+    key="$1"
+    case "$key" in
+      # :flag.case
+      --json | -J)
+
+        # :flag.case_no_arg
+        args['--json']=1
+        shift
+        ;;
+
+      -?*)
+        printf "invalid option: %s\n" "$key" >&2
+        exit 1
+        ;;
+
+      *)
+        # :command.parse_requirements_case
+        # :command.parse_requirements_case_repeatable
+        # :argument.case_repeatable
+        escaped="$(printf '%q' "$1")"
+        if [[ -z ${args['query']+x} ]]; then
+          args['query']="$escaped"
+        else
+          args['query']="${args['query']} $escaped"
+
+        fi
+        shift
+
+        ;;
+
+    esac
+  done
+
+  # :command.required_args_filter
+  if [[ -z ${args['query']+x} ]]; then
+    printf "missing required argument: QUERY\nusage: goodreads books search QUERY... [OPTIONS]\n" >&2
 
     exit 1
   fi
@@ -12542,6 +12763,7 @@ run() {
     "books fetch") goodreads_books_fetch_command ;;
     "books list") goodreads_books_list_command ;;
     "books get") goodreads_books_get_command ;;
+    "books search") goodreads_books_search_command ;;
     "books remove") goodreads_books_remove_command ;;
     "challenges") goodreads_challenges_command ;;
     "challenges create") goodreads_challenges_create_command ;;

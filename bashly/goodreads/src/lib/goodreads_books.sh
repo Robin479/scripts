@@ -1,6 +1,10 @@
 # Default for the book_cache_ttl config key (seconds).
 readonly GR_BOOK_CACHE_TTL_DEFAULT=$((100 * 24 * 3600))
 
+# The search endpoint's fixed cap; it ignores limit/page parameters.
+# shellcheck disable=SC2034 # used by books_search_command.sh
+readonly GR_SEARCH_MAX_RESULTS=5
+
 # jq defs for displaying book titles. Prepend to jq programs.
 # strip_tagline: heuristic, not a real parse -- "Title: tag-line" gets the
 # tag-line dropped only when the whole title exceeds 30 chars AND the part
@@ -31,6 +35,25 @@ gr::book_file() {
 # The title slug is decorative; book URLs resolve by id alone.
 gr::book_url() {
   echo "https://www.goodreads.com/book/show/$1"
+}
+
+# Searches goodreads.com for $1 (title, author and/or ISBN). Prints [{book_id,
+# work_id, title, author, pages, rating, ratings, url}], best match first.
+# Uses the search box's JSON autocomplete: /search itself is bot-challenged.
+gr::search_books() {
+  local query body
+  query="$(jq -rn --arg q "$1" '$q | @uri')" || return 1
+  body="$(GR_HTTP_EXPECT='^[[:space:]]*\[' gr::http_get "https://www.goodreads.com/book/auto_complete?format=json&q=$query")" || return 1
+  jq -c '[.[] | {
+    book_id: (.bookId | tostring),
+    work_id: (.workId | if . then tostring else null end),
+    title,
+    author: .author.name,
+    pages: .numPages,
+    rating: (.avgRating | if . then tonumber else null end),
+    ratings: .ratingsCount,
+    url: "https://www.goodreads.com/book/show/\(.bookId)"
+  }]' <<< "$body"
 }
 
 # Random grammatical fake slug, e.g. "a-blue-box" or "three-old-lamps".

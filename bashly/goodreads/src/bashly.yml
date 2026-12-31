@@ -210,6 +210,20 @@ commands:
       help: Force updating this book even if already cached and still within its cache TTL
     completions:
     - '$(ls "${GOODREADS_DATA:-$HOME/.goodreads}/books" 2>/dev/null | sed "s/\.json$//")'
+  - name: search
+    help: "Search goodreads.com by title, author and/or ISBN, e.g. to find a book's id (shows the best 5 matches)"
+    args:
+    - name: query
+      required: true
+      repeatable: true
+      help: "Words to search for (no quotes needed)"
+    flags:
+    - long: --json
+      short: -J
+      help: Print the matches as JSON instead of a table
+    examples:
+    - goodreads books search artificial condition wells
+    - goodreads books search 9783150144336
   - name: remove
     alias: rm
     help: Remove one or more books from the local cache
