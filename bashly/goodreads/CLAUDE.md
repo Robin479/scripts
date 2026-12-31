@@ -2206,6 +2206,18 @@ JSON in/out, so they can be tested in isolation):
      `@@` marker rows into lines after alignment; the marker is printable
      because `column` drops control characters.
 
+**Outcome** (`gr::solve_outcome`, user decision): once there's nothing left
+to solve, a message replaces the report's solutions (header and lists table
+stay). All lists done → `Congratulations on completing the challenge!`, even
+before the challenge ends; all challenges ended (`end` < today) with a list
+not done → `Sorry, you didn't complete the challenge in time!`. "Completed"
+means the lists, not the badges' book counts (user decision: whoever covers
+the lists usually has the badges too); if fewer reads are recorded than the
+largest badge needs, a hint reminds to record books on no list as well. No "Sorry" with `--no-read`
+(hypothetical) or with challenge-less lists in the problem (still solvable).
+`--json` is unaffected. If nothing is open for other reasons (uncoverable
+lists), the report says `Nothing left to solve`.
+
 **K** (`--max-size`, default): per challenge, max(largest badge − books
 read during it, 0), summed, − pinned, min 0, **+ 1** (user decision: also
 consider solutions one book longer than necessary); no badges at all → the
@@ -2263,6 +2275,9 @@ all the solver needs.
 
 ## TODO
 
+- **Search books by title to find their id** (user idea, near future):
+  recording a read book that's on no challenge list means looking up its id
+  or URL on the website first, which is cumbersome.
 - **`--add-*` flags of `edit` commands shouldn't behave like an upsert**
   (user decision). Today they also update an existing entry:
   `collections edit --add-book` (re)sets an existing book's date/pref,

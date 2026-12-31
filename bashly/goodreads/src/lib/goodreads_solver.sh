@@ -343,6 +343,19 @@ gr::solve_rank() {
   '
 }
 
+# Input: gr::solve_prepare's output; $1 = today. Prints "completed" (every list
+# done), "missed" (every challenge has ended, some list isn't done) or nothing
+# (still solvable). Without a challenge there's nothing to complete; with
+# challenge-less lists that are still open, there's still something to solve.
+gr::solve_outcome() {
+  jq -r --arg today "$1" '
+    if (.challenges | length) == 0 then ""
+    elif all(.lists[]; .status == "done") then "completed"
+    elif all(.challenges[]; .end < $today) and all(.lists[]; (.challenges | length) > 0) then "missed"
+    else "" end
+  '
+}
+
 # Replaces "@@" marker lines by a rule as wide as the widest line (printable:
 # column(1) drops control characters).
 gr::solve_draw_separators() {
@@ -363,12 +376,15 @@ gr::solve_draw_separators() {
 }
 
 # Input (3 JSON documents): prepared, covers, ranked.
-# $1 = the criteria ranked by (comma-separated). Prints the report.
+# $1 = the criteria ranked by (comma-separated), $2 = gr::solve_outcome's
+# result (if any, its message replaces the solutions). Prints the report.
 gr::solve_format() {
-  local optimize="$1"
+  local optimize="$1" outcome="${2:-}"
   local report
-  report="$(jq -s -c --arg opt "$optimize" "$GR_TITLE_JQ_DEFS"'
-    .[0] as $p | .[1] as $c | .[2] as $r
+  report="$(jq -s -c --arg opt "$optimize" --arg outcome "$outcome" "$GR_TITLE_JQ_DEFS"'
+    .[0] as $p | .[1] as $c
+    # No solutions to show with an outcome, or if the only one is empty.
+    | (if $outcome != "" or ($p.n == 0 and ($p.pinned | length) == 0) then [] else .[2] end) as $r
     | def cut($n): if length > $n then .[:$n - 1] + "…" else . end;
       def url: "https://www.goodreads.com/book/show/\(.)";
       # Rows of [{t, tag?}, pages, rating, pref, link]: one per edition if a
@@ -418,7 +434,8 @@ gr::solve_format() {
         ([
           "pinned: \($p.pinned | length)",
           "excluded: \($p.excluded | length)",
-          (if $c.max_size > $c.requested then "no solution with up to \($c.requested) more book(s), showing the smallest (\($c.max_size))"
+          (if $outcome != "" then empty
+           elif $c.max_size > $c.requested then "no solution with up to \($c.requested) more book(s), showing the smallest (\($c.max_size))"
            else "solving for \($c | range) more book(s)" end)
         ] | join(" · "))
       ],
@@ -437,7 +454,9 @@ gr::solve_format() {
              | if length > 0 then " · window " + join(", ") else "" end)
           + ((.read_before // []) | if length > 0 then " · read before its window: " + (map(($p.works[.].title | if . then strip_tagline else . end) // .) | join(", ")) else "" end))
       ] | @tsv],
-      summary: (if ($r | length) == 0 then
+      summary: (if $outcome == "completed" then "Congratulations on completing the challenge!"
+        elif $outcome == "missed" then "Sorry, you didn\u0027t complete the challenge in time!"
+        elif ($r | length) == 0 then
           (if $p.n == 0 then "Nothing left to solve: every list is done, pinned or uncoverable." else "No solutions with \($c | range) more book(s)." end)
         else "Solutions (best \($r | length) of \($c.covers | length) with \($c | range) more book(s), by \($opt)):" end),
       solutions: (([$p.pinned[] | book(.) | to_entries[] | [(if .key == 0 then "pinned" else "" end)] + .value]) as $pinned

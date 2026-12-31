@@ -251,4 +251,21 @@ if [[ -n "$json" ]]; then
   exit 0
 fi
 
-{ echo "$prepared"; echo "$covers"; echo "$ranked"; } | gr::solve_format "$criteria_label"
+# --no-read asks a hypothetical question, so it never counts as missed.
+outcome="$(gr::solve_outcome "$(date +%Y-%m-%d)" <<< "$prepared")" || exit 1
+[[ -n "$no_read" ]] && outcome=""
+
+{ echo "$prepared"; echo "$covers"; echo "$ranked"; } | gr::solve_format "$criteria_label" "$outcome"
+
+# Lists done, but too few reads recorded for the largest badge: probably books
+# on no list, which are easily forgotten.
+if [[ "$outcome" == completed ]]; then
+  short="$(jq -r '.challenges[] | select(.max_badge != null and .read_during < .max_badge)
+    | "\(.title // .challenge_id): \(.read_during) book(s) recorded as read, \(.badge.name // "the largest badge") needs \(.max_badge)."' <<< "$prepared")"
+  if [[ -n "$short" ]]; then
+    echo
+    echo "$short"
+    echo "Hint: record every book you finished, even if it's on none of the lists:"
+    echo "  goodreads collections edit ${read_id:-read} --add-book <book id or URL> --date <date finished>"
+  fi
+fi
