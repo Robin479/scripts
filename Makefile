@@ -49,7 +49,7 @@ BIN_TARGETS         := $(BASHLY_BIN_TARGETS) $(PLAIN_BIN_TARGETS)
 
 BASH_COMPLETION_TARGETS := $(foreach p,$(BASHLY_PROJECTS),bash-completion.d/$(p))
 
-# Same default bash-completion's own loader uses (see __load_completion in
+# Same default bash-completion's own loader uses (see _comp_load, formerly __load_completion, in
 # /usr/share/bash-completion/bash_completion): ${BASH_COMPLETION_USER_DIR:-
 # ${XDG_DATA_HOME:-$HOME/.local/share}/bash-completion}. Kept as the same env
 # var name on purpose, so a value the user already has set is honored
@@ -64,10 +64,12 @@ BASH_COMPLETION_USER_DIR ?= $(if $(XDG_DATA_HOME),$(XDG_DATA_HOME),$(HOME)/.loca
 BASH_COMPLETION_USER_FILE ?= $(HOME)/.bash_completion
 
 # Whichever of these exists first tells us bash-completion is installed at
-# all; install-bash-completions greps it for __load_completion (the lazy
-# per-command loader's own implementation, present only in the modern
-# bash-completion this repo otherwise targets) to decide which of the two
-# integration styles to actually use.
+# all; install-bash-completions greps it for BASH_COMPLETION_USER_DIR (the
+# user-facing setting for where the lazy per-command loader looks, i.e. the
+# very feature the lazy style depends on) to decide which of the two
+# integration styles to actually use. Deliberately not the loader function's
+# own name: that's internal and has been renamed before (__load_completion
+# is _comp_load as of 2.16, if not earlier).
 BASH_COMPLETION_FRAMEWORK := $(firstword $(wildcard /usr/share/bash-completion/bash_completion /etc/bash_completion))
 
 .DEFAULT_GOAL := help
@@ -229,7 +231,7 @@ install-bash-completions: $(BASH_COMPLETION_TARGETS)
 		echo "  install it first, e.g.: sudo apt-get install bash-completion" >&2; \
 		exit 1; \
 	fi; \
-	if grep -q '__load_completion' "$(BASH_COMPLETION_FRAMEWORK)" 2>/dev/null; then \
+	if grep -q 'BASH_COMPLETION_USER_DIR' "$(BASH_COMPLETION_FRAMEWORK)" 2>/dev/null; then \
 		echo "modern bash-completion detected ($(BASH_COMPLETION_FRAMEWORK)) -- using $(BASH_COMPLETION_USER_DIR)/completions/"; \
 		mkdir -pv "$(BASH_COMPLETION_USER_DIR)/completions"; \
 		for p in $(BASHLY_PROJECTS); do \
